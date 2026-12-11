@@ -1770,6 +1770,14 @@ def _mission_trajectory_geometry(
     partial = len(valid_forecast) != len(assessment.forecast)
     actual_points = tuple(point_for(value) for value in actual_values)
     base_points = tuple(point_for(point.base) for point in valid_forecast)
+    current_point = point_for(current_value)
+    # Provider illustrations can supply only a terminal forecast.  That is
+    # still sufficient to render an honest projected course: the canonical
+    # current position is the origin and the declared terminal point is the
+    # destination.  Do not manufacture intermediate valuations or history.
+    forecast_path_points = base_points
+    if base_points and base_points[0] != current_point:
+        forecast_path_points = (current_point, *base_points)
     spreads = tuple(point.high - point.low for point in valid_forecast)
     maximum_spread = max(spreads or (0.0,))
     low_points: tuple[tuple[float, float], ...] = ()
@@ -1804,13 +1812,13 @@ def _mission_trajectory_geometry(
         "low_points": low_points,
         "high_points": high_points,
         "actual_path": _smooth_svg_path(actual_points),
-        "forecast_path": _smooth_svg_path(base_points),
+        "forecast_path": _smooth_svg_path(forecast_path_points),
         "range_path": range_path,
         "range_area": _polygon_area(tuple(boundary)),
         "range_widths": tuple(
             low[1] - high[1] for low, high in zip(low_points, high_points)),
         "range_status": range_status,
-        "current_point": point_for(current_value),
+        "current_point": current_point,
         "phase_points": tuple(
             (milestone, point_for(milestone.target_value))
             for milestone in milestones
@@ -1891,8 +1899,39 @@ def _mission_trajectory_svg(
         min(future_milestones, key=lambda milestone: milestone.order).id
         if future_milestones else None)
     milestone_svg = []
+    label_bounds_by_lane: dict[int, list[tuple[float, float]]] = {}
     for milestone, (x, y) in geometry["phase_points"]:
-        label_lane = milestone.order % 2
+        anchor = (
+            "end"
+            if milestone.order in (0, len(milestones) - 1)
+            else "middle"
+        )
+        label_x = (
+            x - 24.0
+            if milestone.order == len(milestones) - 1 else
+            x - 4.0 if anchor == "end" else x
+        )
+        # Preserve the two existing lanes unless their labels would overlap.
+        # Longer, closely grouped mission labels can then use an extra
+        # altitude without changing unaffected missions' presentation.
+        label_width = max(40.0, len(milestone.label) * 5.2)
+        label_bounds = (
+            (label_x - label_width, label_x)
+            if anchor == "end" else
+            (label_x - label_width / 2, label_x + label_width / 2)
+        )
+        default_lane = milestone.order % 2
+        label_lane = default_lane
+        for candidate_lane in (default_lane, 2, 3):
+            occupied = label_bounds_by_lane.get(candidate_lane, ())
+            if not any(
+                label_bounds[0] < right + 12.0
+                and label_bounds[1] > left - 12.0
+                for left, right in occupied
+            ):
+                label_lane = candidate_lane
+                break
+        label_bounds_by_lane.setdefault(label_lane, []).append(label_bounds)
         classes = [
             "mission-milestone",
             f"milestone-{milestone.order % 4}",
@@ -1904,20 +1943,10 @@ def _mission_trajectory_svg(
             classes.append("completion-milestone")
         if milestone.is_current:
             classes.append("current-phase")
-        stem_offset = -42.0 if label_lane == 0 else -68.0
+        stem_offset = -42.0 - 26.0 * label_lane
         stem_end = y + stem_offset
         label_y = stem_end - 12.0
         detail_y = label_y + 13.0
-        anchor = (
-            "end"
-            if milestone.order in (0, len(milestones) - 1)
-            else "middle"
-        )
-        label_x = (
-            x - 24.0
-            if milestone.order == len(milestones) - 1 else
-            x - 4.0 if anchor == "end" else x
-        )
         context = "Current milestone. " if milestone.is_current else ""
         completion = (
             "Mission completion milestone. "

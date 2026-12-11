@@ -757,6 +757,27 @@ def test_pension_independence_labels_provider_projection_as_observation(tmp_path
     assert "£1,005,000" in response.text
     assert "PROJECTED FUND VALUE" in response.text
     assert "PROVIDER ILLUSTRATIONS" in response.text
+    # Provider mode has a terminal illustration but no observed valuation
+    # history.  The visual must still join today's canonical value to that
+    # evidence-backed endpoint instead of suppressing the projected course.
+    assert re.search(
+        r'<path class="forecast-path" d="M[^\"]+ T[^\"]+"',
+        response.text,
+    )
+
+
+def test_pension_milestone_labels_use_collision_safe_altitudes(tmp_path):
+    _seed_financial_independence(tmp_path)
+
+    response = client().get("/missions/pension-independence")
+    label_positions = re.findall(
+        r'<text class="milestone-label" x="[^\"]+" y="([0-9.]+)"',
+        response.text,
+    )
+
+    assert response.status_code == 200
+    assert len(label_positions) == 5
+    assert len(set(label_positions)) >= 2
 
 
 def test_pension_partial_route_renders_partial_without_false_rag(tmp_path):
