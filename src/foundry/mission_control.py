@@ -1778,6 +1778,16 @@ def _mission_trajectory_geometry(
     forecast_path_points = base_points
     if base_points and base_points[0] != current_point:
         forecast_path_points = (current_point, *base_points)
+    forecast_path = _smooth_svg_path(forecast_path_points)
+    if len(valid_forecast) == 1 and base_points[0] != current_point:
+        # A terminal-only illustration provides no intermediate valuations.
+        # Sample the existing visual arc, not the financial projection, so
+        # its course passes through the same geometry as the milestones.
+        start = progress_for(current_value)
+        end = progress_for(valid_forecast[0].base)
+        arc = tuple(_orbital_point(start + (end - start) * i / 64)
+                    for i in range(65))
+        forecast_path = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in arc)
     spreads = tuple(point.high - point.low for point in valid_forecast)
     maximum_spread = max(spreads or (0.0,))
     low_points: tuple[tuple[float, float], ...] = ()
@@ -1812,7 +1822,7 @@ def _mission_trajectory_geometry(
         "low_points": low_points,
         "high_points": high_points,
         "actual_path": _smooth_svg_path(actual_points),
-        "forecast_path": _smooth_svg_path(forecast_path_points),
+        "forecast_path": forecast_path,
         "range_path": range_path,
         "range_area": _polygon_area(tuple(boundary)),
         "range_widths": tuple(
@@ -1899,6 +1909,7 @@ def _mission_trajectory_svg(
         min(future_milestones, key=lambda milestone: milestone.order).id
         if future_milestones else None)
     milestone_svg = []
+    label_boxes: list[tuple[float, float, float, float]] = []
     label_bounds_by_lane: dict[int, list[tuple[float, float]]] = {}
     for milestone, (x, y) in geometry["phase_points"]:
         anchor = (
@@ -1914,7 +1925,8 @@ def _mission_trajectory_svg(
         # Preserve the two existing lanes unless their labels would overlap.
         # Longer, closely grouped mission labels can then use an extra
         # altitude without changing unaffected missions' presentation.
-        label_width = max(40.0, len(milestone.label) * 5.2)
+        label_width = max(40.0, len(milestone.label) * 5.2,
+                          len(_milestone_range_text(milestone)) * 4.8)
         label_bounds = (
             (label_x - label_width, label_x)
             if anchor == "end" else
@@ -1922,16 +1934,31 @@ def _mission_trajectory_svg(
         )
         default_lane = milestone.order % 2
         label_lane = default_lane
-        for candidate_lane in (default_lane, 2, 3):
-            occupied = label_bounds_by_lane.get(candidate_lane, ())
-            if not any(
-                label_bounds[0] < right + 12.0
-                and label_bounds[1] > left - 12.0
-                for left, right in occupied
+        for candidate_lane in (default_lane, 1 - default_lane, 2, 3, 4):
+            candidate_y = y - 54.0 - 26.0 * candidate_lane
+            if assessment.applicability.trajectory != "unavailable":
+                if candidate_lane == 1 - default_lane or candidate_lane == 4:
+                    continue
+                old_width = max(40.0, len(milestone.label) * 5.2)
+                old_bounds = ((label_x - old_width, label_x) if anchor == "end"
+                              else (label_x - old_width / 2, label_x + old_width / 2))
+                if not any(old_bounds[0] < right + 12 and old_bounds[1] > left - 12
+                           for left, right in label_bounds_by_lane.get(candidate_lane, ())):
+                    label_lane = candidate_lane
+                    break
+            elif not any(
+                label_bounds[0] < right + 8.0
+                and label_bounds[1] > left - 8.0
+                and candidate_y - 10.0 < bottom + 4.0
+                and candidate_y + 15.0 > top - 4.0
+                for left, right, top, bottom in label_boxes
             ):
                 label_lane = candidate_lane
                 break
-        label_bounds_by_lane.setdefault(label_lane, []).append(label_bounds)
+        label_y = y - 54.0 - 26.0 * label_lane
+        label_boxes.append((*label_bounds, label_y - 10.0, label_y + 15.0))
+        if assessment.applicability.trajectory != "unavailable":
+            label_bounds_by_lane.setdefault(label_lane, []).append(old_bounds)
         classes = [
             "mission-milestone",
             f"milestone-{milestone.order % 4}",
