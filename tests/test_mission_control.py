@@ -761,7 +761,7 @@ def test_pension_independence_labels_provider_projection_as_observation(tmp_path
     # history.  The visual must still join today's canonical value to that
     # evidence-backed endpoint instead of suppressing the projected course.
     assert re.search(
-        r'<path class="forecast-path" d="M[^\"]+ T[^\"]+"',
+        r'<path class="forecast-path" d="M[^\"]+ L[^\"]+"',
         response.text,
     )
 
@@ -778,6 +778,11 @@ def test_pension_milestone_labels_use_collision_safe_altitudes(tmp_path):
     assert response.status_code == 200
     assert len(label_positions) == 5
     assert len(set(label_positions)) >= 2
+    labels = dict((name, float(y)) for y, name in re.findall(
+        r'<text class="milestone-label" x="[^"]+" y="([0-9.]+)"\s+text-anchor="[^"]+">([^<]+)</text>',
+        response.text,
+    ))
+    assert abs(labels["APPROACHING"] - labels["PENSION INDEPENDENT"]) >= 29
 
 
 def test_pension_partial_route_renders_partial_without_false_rag(tmp_path):
@@ -977,7 +982,7 @@ def test_rfc010_phase_2_route_goldens_are_pinned_for_all_four_missions(
         "financial-independence":
             "dae49705db952dd0b4bcc52cc6162a20d121501fda9d904458ded07beb2993d0",
         "pension-independence":
-            "c1694554084dc1bfae538823393f2cc487cdcfdafa1d20cbbe226f1331851d6a",
+            "ded48ea56b3d6eeb706841011caf9400132278472e1e25ce39236982f1ed2970",
         "mortgage-freedom":
             "54999bc978367f7a974564c2a706eb151540320f25c894d8b4e9a4aa9df9c8b8",
     }
@@ -1708,6 +1713,23 @@ def test_single_forecast_point_does_not_invent_a_corridor():
     assert geometry["range_status"] == "unavailable"
     assert geometry["range_area"] == 0
     assert geometry["range_path"] == ""
+
+
+def test_terminal_forecast_traces_milestone_arc_without_inventing_points():
+    from foundry.core.mission_assessment import ForecastPoint
+    from foundry.mission_control import _mission_trajectory_geometry
+
+    assessment = _synthetic_assessment((ForecastPoint(5.0, 1700, 1700, 1700),))
+    geometry = _mission_trajectory_geometry(assessment)
+    vertices = [tuple(map(float, pair.split(","))) for pair in
+                geometry["forecast_path"][1:].split(" L")]
+    assert len(geometry["base_points"]) == 1
+    assert vertices[0] == pytest.approx(geometry["current_point"], abs=.1)
+    assert vertices[-1] == pytest.approx(geometry["base_points"][0], abs=.1)
+    for milestone, point in geometry["phase_points"]:
+        if 300 < milestone.target_value < 1700:
+            assert min(((x-point[0])**2 + (y-point[1])**2)**.5
+                       for x, y in vertices) < 6
 
 
 def test_milestone_policy_presentation_comes_from_assessment_contract():
