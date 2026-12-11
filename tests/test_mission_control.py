@@ -145,7 +145,7 @@ def test_kpis_are_obtained_through_the_metric_registry(monkeypatch, tmp_path):
         console.registry.dispatch = spy
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", spying_console)
+    monkeypatch.setitem(app.state._state, "console_factory", spying_console)
     r = client().get("/")
     assert r.status_code == 200
     assert HOME_KPI_IDS <= set(dispatched)
@@ -170,7 +170,7 @@ def test_missing_metrics_fail_gracefully(monkeypatch, tmp_path):
         console.registry = MetricRegistry()  # nothing registered
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", finance_less_console)
+    monkeypatch.setitem(app.state._state, "console_factory", finance_less_console)
     r = client().get("/")
     assert r.status_code == 200
     assert r.text.count("UNSUPPORTED") >= 4  # all four cards, honestly
@@ -189,7 +189,7 @@ def test_mission_without_evaluable_metric_shows_not_evaluable(monkeypatch, tmp_p
         console.registry = MetricRegistry()
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", finance_less_console)
+    monkeypatch.setitem(app.state._state, "console_factory", finance_less_console)
     html = client().get("/").text
     assert "NOT EVALUABLE" in html
     assert "NO ACTIVE MISSION" not in html
@@ -671,7 +671,7 @@ def test_malformed_mortgage_provider_does_not_degrade_fi(
         console.assessments = assessments
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", broken_console)
+    monkeypatch.setitem(app.state._state, "console_factory", broken_console)
 
     failed = client().get("/missions/mortgage-freedom")
     unaffected = client().get("/missions/financial-independence")
@@ -757,6 +757,27 @@ def test_pension_independence_labels_provider_projection_as_observation(tmp_path
     assert "£1,005,000" in response.text
     assert "PROJECTED FUND VALUE" in response.text
     assert "PROVIDER ILLUSTRATIONS" in response.text
+    # Provider mode has a terminal illustration but no observed valuation
+    # history.  The visual must still join today's canonical value to that
+    # evidence-backed endpoint instead of suppressing the projected course.
+    assert re.search(
+        r'<path class="forecast-path" d="M[^\"]+ T[^\"]+"',
+        response.text,
+    )
+
+
+def test_pension_milestone_labels_use_collision_safe_altitudes(tmp_path):
+    _seed_financial_independence(tmp_path)
+
+    response = client().get("/missions/pension-independence")
+    label_positions = re.findall(
+        r'<text class="milestone-label" x="[^\"]+" y="([0-9.]+)"',
+        response.text,
+    )
+
+    assert response.status_code == 200
+    assert len(label_positions) == 5
+    assert len(set(label_positions)) >= 2
 
 
 def test_pension_partial_route_renders_partial_without_false_rag(tmp_path):
@@ -896,7 +917,7 @@ def _render_shape_neutral_mission(
         console.assessments = assessments
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", shape_neutral_console)
+    monkeypatch.setitem(app.state._state, "console_factory", shape_neutral_console)
     response = client().get("/missions/shape-neutral")
     assert response.status_code == 200
     assert 'class="mission-empty-state"' not in response.text
@@ -1418,7 +1439,7 @@ def test_malformed_provider_degrades_only_its_defined_mission(
         console.assessments = assessments
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", broken_console)
+    monkeypatch.setitem(app.state._state, "console_factory", broken_console)
 
     failed = client().get("/missions/financial-independence")
     unaffected = client().get("/missions/pension-independence")
@@ -1469,7 +1490,7 @@ def test_malformed_nested_provider_data_cannot_break_shared_rendering(
         console.assessments = assessments
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", malformed_console)
+    monkeypatch.setitem(app.state._state, "console_factory", malformed_console)
 
     home = client().get("/")
     failed = client().get("/missions/financial-independence")
@@ -2010,7 +2031,7 @@ def test_margin_presentation_does_not_reuse_trajectory_status_colour(
         console.assessments = assessments
         return console
 
-    monkeypatch.setattr(app.state, "console_factory", independent_console)
+    monkeypatch.setitem(app.state._state, "console_factory", independent_console)
 
     detail = client().get("/missions/financial-independence").text
 

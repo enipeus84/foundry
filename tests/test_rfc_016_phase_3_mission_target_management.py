@@ -51,7 +51,7 @@ def phase3_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SESSION_SECRET", "unit-test-secret-0123456789abcdef")
     monkeypatch.setenv("APP_BASE_URL", "http://testserver")
     monkeypatch.setenv("FOUNDRY_DATA_PATH", str(tmp_path / "events.jsonl"))
-    monkeypatch.setattr(app.state, "console_factory", _build_console)
+    monkeypatch.setitem(app.state._state, "console_factory", _build_console)
 
 
 def _client(*, email: str = ALLOWED) -> TestClient:
