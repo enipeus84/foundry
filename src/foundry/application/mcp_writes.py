@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from hashlib import sha256
 import json
@@ -10,17 +10,23 @@ import re
 from typing import Any
 from unicodedata import category
 
-from foundry.application.capture import CaptureAudit, CaptureService, ProposalReceipt, capture_date_text
+from foundry.application.capture import (
+    CaptureAudit, CaptureService, ProposalReceipt, capture_date_text, parse_capture_date,
+)
 from foundry.capture_contracts import CaptureValidationError
 from foundry.core.acquisition import AcquisitionError
+from foundry.core.capture_targets import CaptureTargetRegistry
 from foundry.application.resources import (
     FinancialResourceCommandService, FinancialResourceQuery, ResourceCommandDenied, ResourceNotFound,
     financial_resource_update_command_digest,
 )
 from foundry.core.principal_authority import PrincipalHouseholdAuthority
 from foundry.eventlog import EventLog
+from foundry.finance.capture_targets import FinanceCaptureTargetResolver
+from foundry.finance.entities import FinanceEntityProjection
 from foundry.finance.pension_projection import (
-    record_pension_provider_projection, validate_pension_provider_projection,
+    EVENT_KIND as PROVIDER_PROJECTION_EVENT,
+    validate_pension_provider_projection,
 )
 from foundry.finance.mortgage_evidence import record_mortgage_evidence
 from foundry.finance.runtime_bootstrap import bootstrap_finance_capture_targets
@@ -56,6 +62,7 @@ class FinancialObservationProposalReceipt:
 @dataclass(frozen=True)
 class PensionProviderProjectionProposalReceipt:
     proposal_id: str
+    envelope_id: str
     resource_id: str
     summary: str
 
@@ -77,69 +84,106 @@ class McpPensionProviderProjectionCapture:
     client: str
     witness_model: str
 
-    def _request(self, resource_id: str, values: dict[str, Any]) -> dict[str, Any]:
-        if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
-            raise McpClientSafeDenied("principal is not authorised to mutate this household")
-        try:
-            resource = FinancialResourceQuery(self.log, self.household_id).get_financial_resource(resource_id)
-        except ResourceNotFound as exc:
-            raise McpClientSafeDenied("pension resource is unavailable") from exc
-        if resource["resource_type"] != "pension" or resource["status"] != "active":
-            raise McpClientSafeDenied("resource is not an active pension")
-        try:
-            record = validate_pension_provider_projection(resource_id, **values)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise McpClientSafeDenied(str(exc)) from exc
-        if record.currency != resource["currency"]:
-            raise McpClientSafeDenied("provider projection currency must match pension currency")
-        return {"resource_id": resource_id, "values": values}
+    def _stream_id(self, resource_id: str) -> str | None:
+        targets = CaptureTargetRegistry(self.log, FinanceCaptureTargetResolver(FinanceEntityProjection(self.log)))
+        return next((target.id for target in targets.for_household(self.household_id)
+                     if target.subject_id == resource_id and target.property == "pension_provider_projection"
+                     and target.stream.confirmation_policy == "review_each"), None)
 
-    def propose(self, *, resource_id: str, values: dict[str, Any]) -> PensionProviderProjectionProposalReceipt:
-        request = self._request(resource_id, values)
-        digest = _proposal_digest(request)
-        proposal_id = f"pension-provider-projection-{digest[:24]}"
-        for event in self.log.events():
-            if event["kind"] == "application.mcp_pension_provider_projection.proposed" and event["payload"].get("proposal_id") == proposal_id:
-                return PensionProviderProjectionProposalReceipt(proposal_id, resource_id, event["payload"]["summary"])
-        record = validate_pension_provider_projection(resource_id, **values)
-        planning = f"age {record.retirement_age:g}" if record.retirement_age is not None else "stated retirement date"
-        summary = f"{record.provider} Medium £{record.fund_medium:,.0f}; {planning}; dated provider forecast evidence"
-        self.log.append("application.mcp_pension_provider_projection.proposed", {
-            "proposal_id": proposal_id, "request_digest": digest, "household_id": self.household_id,
-            "resource_id": resource_id, "request": request, "summary": summary,
-            "principal": self.principal, "client": self.client, "witness_model": self.witness_model,
-        }, actor=f"mcp:{self.principal}")
-        return PensionProviderProjectionProposalReceipt(proposal_id, resource_id, summary)
-
-    def execute(self, *, resource_id: str, values: dict[str, Any], proposal_id: str,
-                command_id: str) -> dict[str, Any]:
+    def propose(self, *, resource_id: str, values: dict[str, Any], command_id: str,
+                evidence_reference: str | None = None,
+                evidence: dict[str, Any] | None = None) -> PensionProviderProjectionProposalReceipt:
         if not isinstance(command_id, str) or not command_id.strip():
-            raise McpClientSafeDenied("command_id is required for idempotent execution")
-        request = self._request(resource_id, values)
-        digest = _proposal_digest(request)
-        for event in self.log.events():
-            if event["kind"] == "application.mcp_pension_provider_projection.executed":
-                payload = event["payload"]
-                if payload.get("household_id") == self.household_id and payload.get("command_id") == command_id:
-                    if payload.get("request_digest") != digest:
-                        raise McpClientSafeDenied("command id was already used for a different projection")
-                    return dict(payload["result"])
-        proposal = next((event["payload"] for event in self.log.events()
-                         if event["kind"] == "application.mcp_pension_provider_projection.proposed"
-                         and event["payload"].get("proposal_id") == proposal_id), None)
-        if proposal is None or proposal.get("household_id") != self.household_id or proposal.get("request_digest") != digest:
-            raise McpClientSafeDenied("proposal does not match the provider projection")
-        record = record_pension_provider_projection(
-            self.log, resource_id, actor=f"mcp:{self.principal}", **values)
-        result = {"resource_id": resource_id, "provider": record.provider, "currency": record.currency,
-                  "projection_as_of": record.observed_at, "planning_age": record.retirement_age,
-                  "medium_projected_value": record.fund_medium, "event_id": record.event_id}
-        self.log.append("application.mcp_pension_provider_projection.executed", {
-            "proposal_id": proposal_id, "command_id": command_id, "request_digest": digest,
-            "household_id": self.household_id, "result": result, "principal": self.principal,
-            "client": self.client, "witness_model": self.witness_model,
-        }, actor=f"mcp:{self.principal}")
-        return result
+            raise McpClientSafeDenied("command_id is required for idempotent capture")
+        with self.log.exclusive():
+            if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
+                raise McpClientSafeDenied("principal is not authorised to mutate this household")
+            try:
+                resource = FinancialResourceQuery(self.log, self.household_id).get_financial_resource(resource_id)
+            except ResourceNotFound as exc:
+                raise McpClientSafeDenied("pension resource is unavailable") from exc
+            if resource["resource_type"] != "pension" or resource["status"] != "active":
+                raise McpClientSafeDenied("resource is not an active pension")
+
+            financial_fields = {key for key, value in values.items()
+                                if value is not None and key not in {"source", "lineage"}}
+            details = _capture_evidence(evidence, evidence_reference, financial_fields,
+                                        client=self.client, model=self.witness_model)
+            try:
+                record, precision = _projection_capture_values(resource_id, values)
+            except KeyError as exc:
+                raise McpClientSafeDenied("provider illustration is incomplete") from exc
+            except (TypeError, ValueError) as exc:
+                raise McpClientSafeDenied(str(exc)) from exc
+            if record.currency != resource["currency"]:
+                raise McpClientSafeDenied("provider projection currency must match pension currency")
+
+            request = {"operation": "propose_pension_provider_projection", "household_id": self.household_id,
+                       "principal": self.principal, "resource_id": resource_id, "values": values,
+                       "evidence_reference": evidence_reference}
+            if details is not None:
+                request["evidence"] = {key: value for key, value in details.items()
+                                       if key not in {"client", "witness_model"}}
+            digest = _proposal_digest(request)
+            replay = _capture_replay(self.log, self.household_id, command_id, digest)
+            if replay is not None:
+                return PensionProviderProjectionProposalReceipt(
+                    replay["proposal_id"], replay["envelope_id"], resource_id, replay["review_summary"])
+
+            actor = f"mcp:{self.principal}"
+            stream_id = self._stream_id(resource_id)
+            if stream_id is None:
+                bootstrap_finance_capture_targets(self.log, self.household_id, actor=actor)
+                stream_id = self._stream_id(resource_id)
+            if stream_id is None:
+                raise McpClientSafeDenied("provider illustration capture target is unavailable")
+
+            canonical = asdict(record)
+            del canonical["event_id"]
+            del canonical["observation"]
+            fact = {
+                "kind": "pension_provider_projection", "subject_id": resource_id,
+                "valid_at": record.observed_at, "value": record.fund_medium, "unit": record.currency,
+                "canonical_event": {"kind": PROVIDER_PROJECTION_EVENT, "payload": canonical},
+                **precision,
+            }
+            if evidence_reference and evidence_reference.strip():
+                fact["evidence_reference"] = evidence_reference.strip()
+            if details is not None:
+                fact["evidence"] = details
+            retirement = (f"age {record.retirement_age:g}" if record.retirement_age is not None
+                          else precision.get("retirement_on") or "stated retirement date")
+            summary = (f"{record.provider} illustration · {record.currency} {record.fund_medium:,.2f} medium fund · "
+                       f"{capture_date_text(record.observed_at, precision)} · retirement {retirement}")
+            audit = {"origin": "mcp", "principal": self.principal, "request_id": command_id,
+                     "client": self.client, "witness_model": self.witness_model}
+            try:
+                receipt = CaptureService(self.log, household_id=self.household_id).propose_fact(
+                    self.household_id, stream_id, fact, actor=actor, channel="manual", external_ref=command_id,
+                    payload={"review_summary": summary, "capture_audit": audit})
+            except Exception as exc:
+                raise McpWriteDenied("provider illustration proposal refused") from exc
+            self.log.append("application.mcp_capture.proposed", {
+                "operation": "propose_pension_provider_projection", "household_id": self.household_id,
+                "command_id": command_id, "request_digest": digest, "resource_id": resource_id,
+                "proposal_id": receipt.proposal_id, "envelope_id": receipt.envelope_id,
+                "review_summary": summary, "principal": self.principal, "client": self.client,
+                "witness_model": self.witness_model,
+            }, actor=actor)
+            return PensionProviderProjectionProposalReceipt(receipt.proposal_id, receipt.envelope_id, resource_id, summary)
+
+
+def _projection_capture_values(resource_id: str, values: dict[str, Any]):
+    values = dict(values)
+    if "currency" not in values:
+        raise KeyError("currency")
+    values["observed_at"], precision = parse_capture_date(values["observed_at"], "observed_at")
+    if values.get("retirement_at") is not None:
+        values["retirement_at"], retirement = parse_capture_date(values["retirement_at"], "retirement_at")
+        precision["retirement_at_precision"] = retirement["valid_at_precision"]
+        if "valid_on" in retirement:
+            precision["retirement_on"] = retirement["valid_on"]
+    return validate_pension_provider_projection(resource_id, **values), precision
 
 
 @dataclass(frozen=True)

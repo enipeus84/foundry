@@ -336,15 +336,19 @@ class PensionMissionQueryService:
                         delta = (record_planning_at - planning_at
                                  if record_planning_at is not None else None)
                         stale = assessed_at - record.observed_at > inputs.valuation_stale_after_days * DAY
+                        observed_on = record.observation.get("valid_on")
+                        retirement_on = record.observation.get("retirement_on")
                         item.update({
                             "latest_provider_projection": {
                                 "provider": record.provider,
-                                "observed_at": _iso(record.observed_at),
+                                "observed_at": observed_on or _iso(record.observed_at),
+                                "observed_at_precision": record.observation.get("valid_at_precision", "not_recorded"),
                                 "retirement_age": record.retirement_age,
-                                "retirement_at": _iso(record.retirement_at),
+                                "retirement_at": retirement_on or _iso(record.retirement_at),
+                                "retirement_at_precision": record.observation.get("retirement_at_precision", "not_recorded"),
                                 "evidence_reference": record.event_id,
                             },
-                            "record_planning_at": _iso(record_planning_at),
+                            "record_planning_at": retirement_on or _iso(record_planning_at),
                             "delta_seconds": delta,
                             "absolute_delta_seconds": abs(delta) if delta is not None else None,
                             "carry_months": (

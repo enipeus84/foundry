@@ -581,56 +581,36 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
 
     @server.tool()
     def propose_pension_provider_projection(
-            resource_id: str, provider: str, observed_at: float, currency: str,
-            retirement_age: float | None, retirement_at: float | None,
+            resource_id: str, provider: str, observed_at: str | float, currency: str,
             fund_low: float, fund_medium: float, fund_high: float,
             income_low: float, income_medium: float, income_high: float,
             growth_low_percent: float, growth_medium_percent: float, growth_high_percent: float,
-            income_basis: str, source: str, lineage: str) -> dict:
-        """Propose one complete provider-issued pension illustration; no state is changed."""
+            income_basis: str, source: str, lineage: str, command_id: str,
+            retirement_age: float | None = None, retirement_at: str | float | None = None,
+            evidence_reference: str | None = None, evidence: dict | None = None) -> dict:
+        """Stage one complete provider-issued pension illustration for website approval."""
         values = {
             "provider": provider, "observed_at": observed_at, "currency": currency,
             "retirement_age": retirement_age, "retirement_at": retirement_at,
             "fund_low": fund_low, "fund_medium": fund_medium, "fund_high": fund_high,
             "income_low": income_low, "income_medium": income_medium, "income_high": income_high,
-            "growth_low_percent": growth_low_percent,
-            "growth_medium_percent": growth_medium_percent,
-            "growth_high_percent": growth_high_percent,
-            "income_basis": income_basis, "source": source, "lineage": lineage,
+            "growth_low_percent": growth_low_percent, "growth_medium_percent": growth_medium_percent,
+            "growth_high_percent": growth_high_percent, "income_basis": income_basis,
+            "source": source, "lineage": lineage,
         }
         try:
-            receipt = pension_projection_capture.propose(resource_id=resource_id, values=values)
+            receipt = pension_projection_capture.propose(
+                resource_id=resource_id, values=values, command_id=command_id,
+                evidence_reference=evidence_reference, evidence=evidence)
+        except McpClientSafeDenied as exc:
+            raise ValueError(str(exc)) from exc
         except McpWriteDenied as exc:
             raise ValueError("provider projection proposal refused") from exc
-        return {"operation": "record_pension_provider_projection", "state": "proposed",
-                "proposal_id": receipt.proposal_id, "resource_id": receipt.resource_id,
-                "summary": receipt.summary, "requires_execution": True}
-
-    @server.tool()
-    def execute_pension_provider_projection(
-            resource_id: str, proposal_id: str, command_id: str, provider: str,
-            observed_at: float, currency: str, retirement_age: float | None,
-            retirement_at: float | None, fund_low: float, fund_medium: float, fund_high: float,
-            income_low: float, income_medium: float, income_high: float,
-            growth_low_percent: float, growth_medium_percent: float, growth_high_percent: float,
-            income_basis: str, source: str, lineage: str) -> dict:
-        """Record only the exact provider illustration represented by a proposal receipt."""
-        values = {
-            "provider": provider, "observed_at": observed_at, "currency": currency,
-            "retirement_age": retirement_age, "retirement_at": retirement_at,
-            "fund_low": fund_low, "fund_medium": fund_medium, "fund_high": fund_high,
-            "income_low": income_low, "income_medium": income_medium, "income_high": income_high,
-            "growth_low_percent": growth_low_percent,
-            "growth_medium_percent": growth_medium_percent,
-            "growth_high_percent": growth_high_percent,
-            "income_basis": income_basis, "source": source, "lineage": lineage,
-        }
-        try:
-            return pension_projection_capture.execute(
-                resource_id=resource_id, values=values, proposal_id=proposal_id,
-                command_id=command_id)
-        except McpWriteDenied as exc:
-            raise ValueError("provider projection execution refused") from exc
+        return {"operation": "propose_pension_provider_projection", "state": "pending",
+                "proposal_id": receipt.proposal_id, "envelope_id": receipt.envelope_id,
+                "resource_id": receipt.resource_id, "command_id": command_id,
+                "summary": receipt.summary, "requires_confirmation": True,
+                "confirmation_surface": "Foundry acquisition review"}
 
     return server
 

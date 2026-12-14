@@ -13,9 +13,12 @@ from foundry.core.acquisition import (
     EvidenceVault,
     ManualInterpreter,
     ResolutionService,
+    TelemetryStream,
     TelemetryStreamRegistry,
 )
 from foundry.eventlog import EventLog
+from foundry.finance.pension_projection import EVENT_KIND as PROVIDER_PROJECTION_EVENT
+from foundry.finance.pension_projection import validate_pension_provider_projection
 
 
 class FinanceManualDraftContract:
@@ -31,6 +34,7 @@ class FinanceManualDraftContract:
     interpreter_class = "deterministic"
 
     _EVENTS = frozenset({
+        PROVIDER_PROJECTION_EVENT,
         "finance.account.declared",
         "finance.valuation.declared",
         "finance.position.declared",
@@ -50,6 +54,15 @@ class FinanceManualDraftContract:
         self.validate_interpretation(draft)
         payload = draft["payload"]
         kind = draft["kind"]
+        if kind == PROVIDER_PROJECTION_EVENT:
+            if (observation.get("kind") != "pension_provider_projection"
+                    or payload.get("account_id") != observation["subject_id"]):
+                raise AcquisitionError("provider illustration must match its pension observation")
+            try:
+                validate_pension_provider_projection(**payload)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AcquisitionError("provider illustration draft is invalid") from exc
+            return
         entity_id = payload.get("entity_id")
         if not isinstance(entity_id, str):
             raise AcquisitionError("Finance draft requires an entity id")
@@ -94,6 +107,16 @@ class FinanceManualInterpreter(ManualInterpreter):
     def __init__(self, vault: EvidenceVault, envelopes: EnvelopeProjection,
                  streams: TelemetryStreamRegistry, resolver: ResolutionService):
         super().__init__(vault, envelopes, streams, resolver, FINANCE_MANUAL_DRAFT_CONTRACT)
+
+    def _observation(self, fact: dict[str, Any], stream: TelemetryStream,
+                     external_document_ref: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+        observation, draft = super()._observation(fact, stream, external_document_ref)
+        dedicated_stream = stream.property == "pension_provider_projection"
+        if dedicated_stream != (draft["kind"] == PROVIDER_PROJECTION_EVENT):
+            raise AcquisitionError("provider illustrations require a dedicated capture stream")
+        if dedicated_stream:
+            self.draft_contract.validate_confirmation(draft, observation)
+        return observation, draft
 
 
 @dataclass(frozen=True)
