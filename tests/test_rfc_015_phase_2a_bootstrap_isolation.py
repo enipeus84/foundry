@@ -54,7 +54,7 @@ def test_invalid_target_is_diagnosed_while_valid_targets_continue(tmp_path):
         AssetRegistration(cash.id, "finance", "another-household"))
     result = bootstrap_finance_capture_targets(log, household.id)
     assert pension.id != cash.id
-    assert result.telemetry_streams_created == 1
+    assert result.telemetry_streams_created == 2
     assert any(item.entity == cash.id for item in result.diagnostics)
     assert any(event["kind"] == "core.capture_target_bootstrap.diagnostic" for event in log.events())
 
@@ -74,7 +74,7 @@ def test_operations_truthfully_reports_partial_bootstrap(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert "Capture target bootstrap partially completed" in response.text
     assert "1 bootstrap issue" in response.text
-    assert "1 capture target is registered." in response.text
+    assert "2 capture targets are registered." in response.text
     assert cash.id not in response.text
 
 
@@ -116,7 +116,7 @@ def test_operations_truthfully_reports_successful_bootstrap(tmp_path, monkeypatc
     response = client.get("/operations/capture")
 
     assert "Capture targets ready" in response.text
-    assert "Bootstrap completed successfully. 1 capture target is registered." in response.text
+    assert "Bootstrap completed successfully. 2 capture targets are registered." in response.text
 
 
 def test_success_is_idempotent_and_retains_deterministic_identity(tmp_path):
@@ -127,9 +127,12 @@ def test_success_is_idempotent_and_retains_deterministic_identity(tmp_path):
     count = len(list(log.events()))
     second = bootstrap_finance_capture_targets(EventLog(log.path), household.id)
     targets = CaptureTargetRegistry(log, FinanceCaptureTargetResolver(FinanceEntityProjection(log))).for_household(household.id)
-    assert first.telemetry_streams_created == 1 and second.telemetry_streams_created == 0
+    assert first.telemetry_streams_created == 2 and second.telemetry_streams_created == 0
     assert len(list(EventLog(log.path).events())) == count
-    assert targets[0].id == stream_identity(household.id, pension.id, "pension_balance")
+    assert {target.id for target in targets} == {
+        stream_identity(household.id, pension.id, property_name)
+        for property_name in ("pension_balance", "pension_provider_projection")
+    }
 
 
 def test_competing_stream_is_diagnosed_without_blocking_other_targets(tmp_path):
@@ -143,7 +146,7 @@ def test_competing_stream_is_diagnosed_without_blocking_other_targets(tmp_path):
     from foundry.core.acquisition import TelemetryStreamRegistry
     TelemetryStreamRegistry(log).declare(existing)
     result = bootstrap_finance_capture_targets(log, household.id)
-    assert result.telemetry_streams_created == 1
+    assert result.telemetry_streams_created == 2
     assert any(item.entity == cash.id for item in result.diagnostics)
     assert pension.id in {event["payload"].get("subject_id") for event in log.events()
                           if event["kind"] == "core.telemetry_stream.declared"}
@@ -153,12 +156,13 @@ def test_deterministic_stream_identity_collision_is_diagnosed_before_registry_ap
     log = EventLog(tmp_path / "events.jsonl")
     household, person = _household(log)
     pension = _account(log, person, "pension")
-    collision = TelemetryStream(
-        stream_identity(household.id, pension.id, "pension_balance"), "unrelated-subject",
-        "cash_balance", "manual", "annual", "review_each", "operator", "GBP", "numeric",
-        household.id, "annual")
     from foundry.core.acquisition import TelemetryStreamRegistry
-    TelemetryStreamRegistry(log).declare(collision)
+    streams = TelemetryStreamRegistry(log)
+    for property_name in ("pension_balance", "pension_provider_projection"):
+        streams.declare(TelemetryStream(
+            stream_identity(household.id, pension.id, property_name), "unrelated-subject",
+            "cash_balance", "manual", "annual", "review_each", "operator", "GBP", "numeric",
+            household.id, "annual"))
 
     result = bootstrap_finance_capture_targets(log, household.id)
 
@@ -234,7 +238,7 @@ def test_malformed_canonical_entity_is_diagnosed_and_does_not_block_valid_discov
 
     result = bootstrap_finance_capture_targets(log, household.id)
 
-    assert result.telemetry_streams_created == 1
+    assert result.telemetry_streams_created == 2
     assert any(item.entity == "malformed" and item.validation == "canonical projection"
                for item in result.diagnostics)
     assert pension.id in {event["payload"].get("subject_id") for event in log.events()

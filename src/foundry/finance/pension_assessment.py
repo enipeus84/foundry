@@ -1614,7 +1614,12 @@ class PensionIndependenceAssessor:
                 continue
             target = (f"RETIREMENT AGE {projection.retirement_age:g}"
                       if projection.retirement_age is not None else "STATED RETIREMENT DATE")
-            observed = datetime.fromtimestamp(projection.observed_at, timezone.utc).date().isoformat()
+            observed_on = projection.observation.get("valid_on")
+            retirement_on = projection.observation.get("retirement_on")
+            if retirement_on:
+                target = f"RETIREMENT DATE {retirement_on} (time not stated)"
+            observed = (f"{observed_on} (time not stated)" if observed_on else
+                        datetime.fromtimestamp(projection.observed_at, timezone.utc).date().isoformat())
             context = f"{projection.provider.upper()} · OBSERVED {observed} · {target}"
             items.extend((
                 self._derived_item(

@@ -10,6 +10,7 @@ from foundry.finance.entities import FinanceEntityProjection
 
 _SUPPORTED_PROPERTIES = {
     "pension_balance": {"account:pension"},
+    "pension_provider_projection": {"account:pension"},
     # Brokerage accounts, including ISA-wrapped accounts, have the same
     # point-in-time balance-observation semantics as cash accounts.  The
     # wrapper remains an economic-resource fact; it does not need a separate

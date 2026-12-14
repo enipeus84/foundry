@@ -59,7 +59,7 @@ def test_confirmed_creation_is_canonical_idempotent_and_discovers_capture(tmp_pa
     availability = FinancialResourceQuery(log, household.id).capture_availability(first["id"])
     assert availability["supported_capture_operations"][0]["contract_id"] == "pension-balance-update"
     assert sum(event["kind"] == "finance.account.declared" for event in log.events()) == 1
-    assert sum(event["kind"] == "core.telemetry_stream.declared" for event in log.events()) == 1
+    assert sum(event["kind"] == "core.telemetry_stream.declared" for event in log.events()) == 2
 
 
 def test_isa_registration_provisions_cash_balance_capture_and_stages_observation(tmp_path):
@@ -227,7 +227,7 @@ def test_same_command_id_is_scoped_to_household(tmp_path):
     assert first["id"] != second["id"]
 
 
-def test_provider_projection_proposal_execute_is_exact_and_idempotent(tmp_path):
+def test_provider_projection_proposal_is_exact_idempotent_and_inert(tmp_path):
     log, household, writes = _world(tmp_path)
     resource = writes.create(resource_type="pension", currency="GBP", name="Aviva", owner="Chris",
                              command_id="pension", proposal_id=writes.propose_create(
@@ -238,17 +238,15 @@ def test_provider_projection_proposal_execute_is_exact_and_idempotent(tmp_path):
                   income_low=22_500.0, income_medium=43_800.0, income_high=96_600.0,
                   growth_low_percent=-.8, growth_medium_percent=2.2, growth_high_percent=5.1,
                   income_basis="Provider illustration", source="Aviva statement", lineage="household supplied")
-    proposal = capture.propose(resource_id=resource["id"], values=values)
+    first = capture.propose(resource_id=resource["id"], values=values, command_id="projection-1")
+    second = capture.propose(resource_id=resource["id"], values=values, command_id="projection-1")
+    pending = ProposalInbox(log).proposals[first.proposal_id]
+    assert first == second and pending.draft_events[0]["payload"]["fund_medium"] == 604_000.0
+    assert pending.state == "pending"
     assert not any(event["kind"] == "finance.pension_provider_projection.recorded" for event in log.events())
-    first = capture.execute(resource_id=resource["id"], values=values, proposal_id=proposal.proposal_id,
-                            command_id="projection-1")
-    second = capture.execute(resource_id=resource["id"], values=values, proposal_id=proposal.proposal_id,
-                             command_id="projection-1")
-    assert first == second and first["medium_projected_value"] == 604_000.0
-    assert sum(event["kind"] == "finance.pension_provider_projection.recorded" for event in log.events()) == 1
-    with pytest.raises(McpWriteDenied):
-        capture.execute(resource_id=resource["id"], values={**values, "fund_medium": 605_000.0},
-                        proposal_id=proposal.proposal_id, command_id="projection-2")
+    with pytest.raises(McpWriteDenied, match="different capture"):
+        capture.propose(resource_id=resource["id"], values={**values, "fund_medium": 605_000.0},
+                        command_id="projection-1")
 
 
 def _projection_values():
@@ -283,39 +281,30 @@ def test_provider_projection_proposal_receipt_is_json_serializable(tmp_path):
     before = list(log.events())
 
     receipt = _tool(server, "propose_pension_provider_projection")(
-        resource_id=resource["id"], **_projection_values())
+        resource_id=resource["id"], command_id="projection-receipt", **_projection_values())
 
     json.dumps(receipt)
-    assert receipt["state"] == "proposed" and receipt["requires_execution"] is True
+    assert receipt["state"] == "pending" and receipt["requires_confirmation"] is True
     assert receipt["resource_id"] == resource["id"]
-    assert receipt["proposal_id"].startswith("pension-provider-projection-")
+    assert receipt["proposal_id"].startswith("proposal-")
     assert "660,256" in receipt["summary"] and "age 67" in receipt["summary"]
     appended = list(log.events())[len(before):]
     assert [event["kind"] for event in appended] == [
-        "application.mcp_pension_provider_projection.proposed"]
+        "core.telemetry_envelope.declared", "core.observation_proposal.declared",
+        "application.mcp_capture.proposed"]
     assert not any(event["kind"] == "finance.pension_provider_projection.recorded"
                    for event in log.events())
 
 
-def test_provider_projection_execute_requires_matching_proposal_and_is_idempotent(tmp_path):
+def test_provider_projection_has_no_mcp_execution_path(tmp_path):
     log, resource, server = _mcp_pension_world(tmp_path)
     values = _projection_values()
     propose = _tool(server, "propose_pension_provider_projection")
-    execute = _tool(server, "execute_pension_provider_projection")
 
-    receipt = propose(resource_id=resource["id"], **values)
-
-    with pytest.raises(ValueError):
-        execute(resource_id=resource["id"], proposal_id="pension-provider-projection-bogus",
-                command_id="cmd-1", **values)
-
-    first = execute(resource_id=resource["id"], proposal_id=receipt["proposal_id"],
-                    command_id="cmd-1", **values)
-    second = execute(resource_id=resource["id"], proposal_id=receipt["proposal_id"],
-                     command_id="cmd-1", **values)
-    json.dumps(first)
-    assert first == second
-    assert first["medium_projected_value"] == 660_256.0
-    assert first["planning_age"] == 67.0
-    assert sum(event["kind"] == "finance.pension_provider_projection.recorded"
-               for event in log.events()) == 1
+    receipt = propose(resource_id=resource["id"], command_id="cmd-1", **values)
+    assert server._tool_manager.get_tool("execute_pension_provider_projection") is None
+    assert propose(resource_id=resource["id"], command_id="cmd-1", **values) == receipt
+    with pytest.raises(ValueError, match="different capture"):
+        propose(resource_id=resource["id"], command_id="cmd-1", **{**values, "fund_medium": 660_000.0})
+    assert len(ProposalInbox(log).proposals) == 1
+    assert not any(event["kind"] == "finance.pension_provider_projection.recorded" for event in log.events())

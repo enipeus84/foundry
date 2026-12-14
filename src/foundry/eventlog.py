@@ -26,13 +26,16 @@ import json
 import logging
 import time
 import uuid
-from os import SEEK_END
+from contextlib import contextmanager
+from os import SEEK_END, getpid
 from pathlib import Path
+from threading import local
 from typing import Iterator
 
 log = logging.getLogger("foundry.eventlog")
 
 GENESIS_HASH = "0" * 64
+_exclusive_paths = local()
 
 
 def _canonical(obj: dict) -> str:
@@ -48,10 +51,26 @@ class EventLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self.path.touch()
-        # Cache of the last event's hash so append is O(1), not a file
-        # scan. Assumes single-writer access to the log file; concurrent
-        # writers are out of scope for V1.0 (see docs/roadmap.md).
-        self._last = self._scan_last_hash()
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """Serialise writes across threads and processes for this log."""
+        path = self.path.resolve()
+        key = (getpid(), path)
+        held = getattr(_exclusive_paths, "held", None)
+        if held is None:
+            held = _exclusive_paths.held = set()
+        if key in held:
+            yield
+            return
+        with path.with_name(path.name + ".lock").open("a") as sidecar:
+            fcntl.flock(sidecar.fileno(), fcntl.LOCK_EX)
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.remove(key)
+                fcntl.flock(sidecar.fileno(), fcntl.LOCK_UN)
 
     # ------------------------------------------------------------------ write
 
@@ -63,7 +82,7 @@ class EventLog:
         named model. This matters: when a model derives a claim, the model's
         identity is part of the provenance, not an invisible substrate.
         """
-        with self.path.open("a+", encoding="utf-8") as f:
+        with self.exclusive(), self.path.open("a+", encoding="utf-8") as f:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)
             try:
                 prev = self._scan_last_hash_locked(f)
@@ -83,7 +102,6 @@ class EventLog:
                 f.flush()
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-        self._last = event["hash"]
         log.debug("appended %s event %s", kind, event["id"])
         return event
 
@@ -123,12 +141,6 @@ class EventLog:
         return True
 
     # ---------------------------------------------------------------- private
-
-    def _scan_last_hash(self) -> str:
-        last = GENESIS_HASH
-        for e in self.events():
-            last = e["hash"]
-        return last
 
     def _scan_last_hash_locked(self, handle) -> str:
         handle.seek(0)

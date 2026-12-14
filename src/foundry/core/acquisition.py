@@ -696,6 +696,10 @@ class ManualInterpreter:
         observation = {"stream_id": stream.id, "subject_id": subject_id, "kind": kind,
                        "valid_at": valid_at, "observed_at": observed_at,
                        "external_document_ref": external_document_ref}
+        for field in ("evidence_reference", "evidence", "valid_at_precision", "valid_on",
+                      "retirement_on", "retirement_at_precision", "defaulted_fields"):
+            if field in fact:
+                observation[field] = fact[field]
         if "value" in fact:
             if not isinstance(fact["value"], (int, float)) or isinstance(fact["value"], bool):
                 raise AcquisitionError("observation value must be numeric")
@@ -791,34 +795,62 @@ class ConfirmationGate:
             raise AcquisitionError("proposal target is retired")
         return proposal, stream
 
+    def _rebuild(self) -> None:
+        self.inbox.rebuild()
+        self.streams.rebuild()
+        self.identities.rebuild()
+        if self.registry is not None:
+            self.registry.rebuild()
+
     def confirm(self, proposal_id: str, *, actor: str,
-                reason: str = "confirmed after review") -> tuple[dict, ...]:
-        proposal, stream = self._proposal_and_stream(proposal_id)
-        if stream.confirmation_policy != "review_each":
-            raise AcquisitionError("stream confirmation policy does not permit individual confirmation")
-        return self._confirm(proposal, stream, actor=actor, reason=reason)
+                reason: str = "confirmed after review",
+                precondition: Callable[[Proposal], None] | None = None) -> tuple[dict, ...]:
+        with self.log.exclusive():
+            self._rebuild()
+            proposal, stream = self._proposal_and_stream(proposal_id)
+            if stream.confirmation_policy != "review_each":
+                raise AcquisitionError("stream confirmation policy does not permit individual confirmation")
+            if precondition is not None:
+                precondition(proposal)
+            return self._confirm(proposal, actor=actor, reason=reason)
 
     def confirm_batch(self, proposal_ids: Iterable[str], *, actor: str,
                       reason: str = "confirmed as review batch") -> tuple[dict, ...]:
-        items = [self._proposal_and_stream(proposal_id) for proposal_id in proposal_ids]
-        if not items or any(stream.confirmation_policy != "review_batch" for _, stream in items):
-            raise AcquisitionError("review batch requires pending review_batch proposals")
-        if len({proposal.id for proposal, _ in items}) != len(items):
-            raise AcquisitionError("review batch contains a duplicate proposal")
-        return tuple(event for proposal, stream in items
-                     for event in self._confirm(proposal, stream, actor=actor, reason=reason))
+        ids = tuple(proposal_ids)
+        with self.log.exclusive():
+            self._rebuild()
+            items = [self._proposal_and_stream(proposal_id) for proposal_id in ids]
+            if not items or any(stream.confirmation_policy != "review_batch" for _, stream in items):
+                raise AcquisitionError("review batch requires pending review_batch proposals")
+            if len(set(ids)) != len(ids):
+                raise AcquisitionError("review batch contains a duplicate proposal")
+            return tuple(event for proposal, _ in items
+                         for event in self._confirm(proposal, actor=actor, reason=reason))
 
     def apply_confirmation_policy(self, proposal_id: str, *, actor: str) -> tuple[dict, ...]:
         """Apply only a stream's declared automatic policy through the gate."""
-        proposal, stream = self._proposal_and_stream(proposal_id)
-        if stream.confirmation_policy != "auto_commit":
-            return ()
-        if proposal.interpreter_class != "deterministic" or proposal.evidence_grade not in {"authoritative", "declared"}:
-            raise AcquisitionError("auto-commit requires deterministic authoritative or declared evidence")
-        return self._confirm(proposal, stream, actor=actor,
-                             reason="confirmed by declared auto_commit policy")
+        with self.log.exclusive():
+            self._rebuild()
+            proposal, stream = self._proposal_and_stream(proposal_id)
+            if stream.confirmation_policy != "auto_commit":
+                return ()
+            if proposal.interpreter_class != "deterministic" or proposal.evidence_grade not in {"authoritative", "declared"}:
+                raise AcquisitionError("auto-commit requires deterministic authoritative or declared evidence")
+            return self._confirm(proposal, actor=actor,
+                                 reason="confirmed by declared auto_commit policy")
 
-    def _confirm(self, proposal: Proposal, stream: TelemetryStream, *, actor: str,
+    def canonical_events(self, proposal_id: str) -> tuple[dict, ...]:
+        return tuple(event for event in self._proposal_events(proposal_id)
+                     if event["kind"] != "core.identity_alias.declared")
+
+    def _proposal_events(self, proposal_id: str) -> Iterable[dict]:
+        for event in self.log.events():
+            payload = event["payload"]
+            provenance = payload.get("provenance") if isinstance(payload, dict) else None
+            if isinstance(provenance, dict) and provenance.get("proposal_id") == proposal_id:
+                yield event
+
+    def _confirm(self, proposal: Proposal, *, actor: str,
                  reason: str) -> tuple[dict, ...]:
         if proposal.interpreter_class != "deterministic":
             raise AcquisitionError("model-class proposals require a dedicated review workflow")
@@ -852,16 +884,17 @@ class ConfirmationGate:
                 registered = self.registry.registrations.get(observation["subject_id"])
                 if registered is not None and registered.household_id != proposal.household_id:
                     raise AcquisitionError("cross-household observation is forbidden")
-        confirmed: list[dict] = []
+        _identifier(reason, "proposal resolution reason")
+        pending_drafts = []
         for draft, observation in zip(proposal.draft_events, proposal.observations):
             payload = dict(draft["payload"])
             payload["provenance"] = {"evidence_id": proposal.evidence_id,
                                      "proposal_id": proposal.id,
                                      "interpreter_id": proposal.interpreter_id,
-                                     "interpreter_version": proposal.interpreter_version,
-                                     "confirmed_by": actor}
+                                     "interpreter_version": proposal.interpreter_version}
             payload["observation"] = {**observation, "evidence_grade": proposal.evidence_grade}
-            confirmed.append(self.log.append(draft["kind"], payload, actor=actor))
+            pending_drafts.append((draft["kind"], payload))
+        pending_aliases = []
         for resolution in proposal.resolutions:
             external = resolution.get("external_ref")
             if external is None:
@@ -871,13 +904,47 @@ class ConfirmationGate:
             if observation is None:
                 raise AcquisitionError("identity resolution does not match a proposal observation")
             target = resolution.get("subject_id") or observation["subject_id"]
-            self.identities.declare(proposal.household_id, ExternalRef.from_value(external),
-                                    target, proposal.id, actor)
+            _identifier(target, "subject id")
+            pending_aliases.append((ExternalRef.from_value(external), target))
+
+        confirmed = []
+        for event in self._proposal_events(proposal.id):
+            payload = event["payload"]
+            if event["kind"] == "core.identity_alias.declared":
+                alias = (ExternalRef.from_value(payload.get("external_ref")), payload.get("subject_id"))
+                if (alias not in pending_aliases or payload.get("household_id") != proposal.household_id):
+                    raise AcquisitionError("existing identity alias does not match the proposal")
+                pending_aliases.remove(alias)
+                continue
+            provenance = dict(payload["provenance"])
+            if provenance.pop("confirmed_by", None) != event["actor"]:
+                raise AcquisitionError("existing canonical event does not match its draft")
+            stored = _stable({**payload, "provenance": provenance})
+            match = next((index for index, (kind, draft) in enumerate(pending_drafts)
+                          if event["kind"] == kind and _stable(draft) == stored), None)
+            if match is None:
+                raise AcquisitionError("existing canonical event does not match its draft")
+            del pending_drafts[match]
+            confirmed.append(event)
+
+        for kind, payload in pending_drafts:
+            payload["provenance"]["confirmed_by"] = actor
+            confirmed.append(self.log.append(kind, payload, actor=actor))
+        for external, target in pending_aliases:
+            self.identities.declare(proposal.household_id, external, target, proposal.id, actor)
         self.inbox.resolve(proposal.id, "confirmed", reason, actor)
         return tuple(confirmed)
 
-    def reject(self, proposal_id: str, *, actor: str, reason: str) -> dict:
-        return self.inbox.resolve(proposal_id, "rejected", reason, actor)
+    def reject(self, proposal_id: str, *, actor: str, reason: str,
+               precondition: Callable[[Proposal], None] | None = None) -> dict:
+        with self.log.exclusive():
+            self._rebuild()
+            proposal, _ = self._proposal_and_stream(proposal_id)
+            if precondition is not None:
+                precondition(proposal)
+            if self.canonical_events(proposal_id):
+                raise AcquisitionError("proposal already has canonical events")
+            return self.inbox.resolve(proposal_id, "rejected", reason, actor)
 
 
 class ProvenanceService:

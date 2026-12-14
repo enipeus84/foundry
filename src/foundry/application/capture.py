@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timezone
+import math
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -73,7 +75,8 @@ class CaptureService:
 
     def propose(self, contract_id: str, target_id: str, values: dict[str, Any], *,
                 actor: str, channel: str, idempotency_key: str | None = None,
-                audit: CaptureAudit | None = None) -> ProposalReceipt:
+                audit: CaptureAudit | None = None,
+                evidence: dict[str, Any] | None = None) -> ProposalReceipt:
         contract = self.contracts.get(contract_id)
         if contract is None:
             raise LookupError(contract_id)
@@ -86,12 +89,33 @@ class CaptureService:
         stream = target.stream
         if channel != stream.channel:
             raise AcquisitionError("capture channel does not match stream declaration")
-        _, normalised = self.normalise(contract_id, values)
-        capture_id = contract.capture_id(normalised, stream_id=stream.id, subject_id=stream.subject_id)
+        if audit is not None and audit.origin == "mcp" and stream.confirmation_policy != "review_each":
+            raise CaptureValidationError("MCP observations require an individual review stream")
+        _, normalised, precision = self.normalise(contract_id, values)
+        identity = dict(normalised)
+        if idempotency_key is not None:
+            identity["command_id"] = idempotency_key
+        if precision.get("valid_at_precision") == "date":
+            identity["valid_on"] = precision["valid_on"]
+        capture_id = contract.capture_id(identity, stream_id=stream.id, subject_id=stream.subject_id)
         fact = contract.canonical_mapper.map(normalised, subject_id=stream.subject_id, capture_id=capture_id)
+        fact.update(precision)
+        if normalised.get("evidence_reference"):
+            fact["evidence_reference"] = normalised["evidence_reference"]
+        if evidence is not None:
+            fact["evidence"] = evidence
+        defaulted = [field.name for field in contract.schema
+                     if field.name in {"valuation_basis", "source"} and field.default
+                     and not values.get(field.name)]
+        if defaulted:
+            fact["defaulted_fields"] = defaulted
         external_ref = idempotency_key or normalised.get("evidence_reference") or None
+        summary = contract.review_summary(normalised, subject_id=stream.subject_id)
+        if precision.get("valid_at_precision") == "date":
+            summary = (f"{contract.display_name} · {normalised['currency']} {normalised['amount']:,.2f} · "
+                       f"{capture_date_text(normalised['valid_at'], precision)}")
         payload = {"capture_contract": {"identifier": contract.identifier, "version": contract.version},
-                   "review_summary": contract.review_summary(normalised, subject_id=stream.subject_id)}
+                   "review_summary": summary}
         if audit is not None:
             payload["capture_audit"] = {"origin": audit.origin, "principal": audit.principal,
                                         "request_id": audit.request_id, "client": audit.client,
@@ -108,9 +132,11 @@ class CaptureService:
         if contract is None:
             raise LookupError(contract_id)
         capture_values = dict(values)
+        precision = {}
         if "valid_at" in capture_values:
-            capture_values["valid_at"] = str(_london_timestamp(capture_values["valid_at"]))
-        return contract, contract.normalise(capture_values)
+            timestamp, precision = parse_capture_date(capture_values["valid_at"], "as_at")
+            capture_values["valid_at"] = str(timestamp)
+        return contract, contract.normalise(capture_values), precision
 
     def propose_fact(self, household_id: str, target_id: str, fact: dict[str, Any], *, actor: str,
                      channel: str, external_ref: str | None = None,
@@ -201,10 +227,30 @@ def _vault_root() -> str:
     return root or str(Path(os.environ.get("FOUNDRY_DATA_PATH", "foundry_data/events.jsonl")).with_suffix(".vault"))
 
 
-def _london_timestamp(value: Any) -> float:
+def parse_capture_date(value: Any, field: str) -> tuple[float, dict[str, str]]:
+    """Convert explicit dates and times to ordering timestamps and precision."""
     try:
-        if isinstance(value, str) and "T" in value:
-            return datetime.fromisoformat(value).replace(tzinfo=_LONDON).timestamp()
-        return float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise CaptureValidationError("as_at must be a valid ISO-8601 timestamp") from exc
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            day = date.fromisoformat(value)
+            return datetime.combine(day, datetime.min.time(), timezone.utc).timestamp(), {
+                "valid_at_precision": "date", "valid_on": value,
+            }
+        if isinstance(value, str) and ("T" in value or " " in value.strip()):
+            parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+            timestamp = (parsed if parsed.tzinfo else parsed.replace(tzinfo=_LONDON)).timestamp()
+        else:
+            if isinstance(value, bool):
+                raise ValueError
+            timestamp = float(value)
+        if not math.isfinite(timestamp):
+            raise ValueError
+        datetime.fromtimestamp(timestamp, timezone.utc)
+        return timestamp, {"valid_at_precision": "instant"}
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        raise CaptureValidationError(f"{field} must be a valid ISO-8601 timestamp or date") from exc
+
+
+def capture_date_text(timestamp: float, precision: dict[str, Any]) -> str:
+    if precision.get("valid_at_precision") == "date":
+        return f"{precision['valid_on']} (time not stated)"
+    return datetime.fromtimestamp(timestamp, _LONDON).strftime("%d %b %Y %H:%M %Z")

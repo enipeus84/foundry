@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from numbers import Real
 
@@ -33,6 +33,7 @@ class PensionProviderProjection:
     source: str
     lineage: str
     event_id: str
+    observation: dict = field(default_factory=dict, compare=False, repr=False)
 
 
 def _text(value, field: str) -> str:
@@ -86,12 +87,14 @@ def _from_payload(payload: dict, event_id: str) -> PensionProviderProjection:
             raise ValueError("retirement_age must be between zero and 120")
     if retirement_at is not None:
         retirement_at = _finite(retirement_at, "retirement_at")
+    observation = payload.get("observation")
     return PensionProviderProjection(
         account_id, provider, currency, observed_at, retirement_age, retirement_at,
         fund_low, fund_medium, fund_high, income_low, income_medium, income_high,
         growth_low_percent, growth_medium_percent, growth_high_percent,
         _text(payload["income_basis"], "income_basis"), _text(payload["source"], "source"),
-        _text(payload["lineage"], "lineage"), _text(event_id, "event_id"))
+        _text(payload["lineage"], "lineage"), _text(event_id, "event_id"),
+        observation if isinstance(observation, dict) else {})
 
 
 def record_pension_provider_projection(log: EventLog, account_id: str, *, provider: str,

@@ -121,7 +121,7 @@ def test_mcp_client_connects_and_cannot_cross_household(environment):
                     "list_financial_resources", "get_financial_resource",
                     "get_financial_resource_valuation",
                     "explain_capture_availability", "record_account_balance",
-                    "propose_financial_observation",
+                    "propose_financial_observation", "get_observation_proposals",
                     "create_financial_resource", "execute_create_financial_resource",
                     "propose_mortgage_evidence", "execute_mortgage_evidence",
                     "update_financial_resource", "execute_update_financial_resource",
@@ -139,7 +139,7 @@ def test_mcp_client_connects_and_cannot_cross_household(environment):
                     "get_current_pension_value", "evaluate_pension_independence",
                     "propose_person_date_of_birth", "declare_person_date_of_birth",
                     "propose_state_pension_age", "declare_state_pension_age",
-                    "propose_pension_provider_projection", "execute_pension_provider_projection",
+                    "propose_pension_provider_projection",
                     "declare_pension_projection_authority",
                     "execute_declare_pension_projection_authority"}
                 listed = await session.call_tool("list_financial_resources", {})
@@ -195,11 +195,16 @@ def test_mcp_client_connects_and_cannot_cross_household(environment):
                 no_authority = await session.call_tool("record_account_balance", {
                     **command, "resource_id": other_account.id, "request_id": "mcp-request-2"})
                 assert no_authority.isError
+                refreshed = await session.call_tool("record_account_balance", command)
+                assert not refreshed.isError
+                current_receipt = json.loads(refreshed.content[0].text)
+                assert current_receipt["proposal_id"] == json.loads(first.content[0].text)["proposal_id"]
+                assert any("Another proposal" in warning for warning in current_receipt["warnings"])
                 identity_override = await session.call_tool("record_account_balance", {
                     **command, "client": "evil-client",
                     "witness_model": "evil-model", "household_id": "other-household"})
                 assert not identity_override.isError
-                assert identity_override.content[0].text == first.content[0].text
+                assert identity_override.content[0].text == refreshed.content[0].text
 
     asyncio.run(exercise())
     proposal = next(iter(ProposalInbox(log).proposals.values()))

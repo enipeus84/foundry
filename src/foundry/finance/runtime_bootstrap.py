@@ -156,12 +156,19 @@ class FinanceCaptureTargetBootstrap:
             if not properties:
                 result["ineligible_entities_skipped"] += 1
                 continue
+            registration_planned = False
             for property_name in properties:
                 try:
-                    declarations.append(self._validate_target(entity.id, property_name, entity.currency, result))
+                    declaration = self._validate_target(entity.id, property_name, entity.currency, result)
                 except AcquisitionError as exc:
                     result["conflicts_detected"] += 1
                     self.diagnostics.append(BootstrapDiagnostic(entity.id, "capture target", str(exc)))
+                    continue
+                if declaration.registration is not None:
+                    if registration_planned:
+                        declaration = _Declaration(None, declaration.stream)
+                    registration_planned = True
+                declarations.append(declaration)
         return tuple(declarations), CaptureTargetBootstrapResult(**result, diagnostics=tuple(self.diagnostics))
 
     def _append_diagnostics(self, diagnostics: tuple[BootstrapDiagnostic, ...]) -> None:
@@ -193,4 +200,5 @@ class FinanceCaptureTargetBootstrap:
 
 
 def bootstrap_finance_capture_targets(log: EventLog, household_id: str, *, actor: str = "runtime_bootstrap") -> CaptureTargetBootstrapResult:
-    return FinanceCaptureTargetBootstrap(log, household_id, actor=actor).run()
+    with log.exclusive():
+        return FinanceCaptureTargetBootstrap(log, household_id, actor=actor).run()
