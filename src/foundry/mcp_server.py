@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from mcp.server.fastmcp import FastMCP
 
+from foundry import webauth
 from foundry.application.mcp_context import (
     McpPrincipal, authenticated_principal_from_environment, query_for_mcp_principal,
 )
@@ -22,6 +25,7 @@ from foundry.application.mission_destination import (
 from foundry.application.mortgage_mission import (
     MortgageMissionQueryError, MortgageMissionQueryService,
 )
+from foundry.application.observation_review import ObservationReview
 from foundry.application.pension_mission import PensionMissionQueryError, PensionMissionQueryService
 from foundry.application.pension_timing import PensionTimingError, PensionTimingService
 from foundry.application.resources import FinancialResourceQuery, ResourceNotFound
@@ -73,6 +77,27 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
                      streamable_http_path=streamable_http_path, host=host,
                      transport_security=transport_security, auth=auth,
                      auth_server_provider=auth_server_provider)
+
+    def observation_review() -> ObservationReview:
+        return ObservationReview(query.log, active_principal.household_id)
+
+    def approval_links(proposal_id: str) -> dict:
+        base_url = webauth.load_config().app_base_url
+        return {
+            "approval_url": f"{base_url}/acquisition/proposals/{quote(proposal_id, safe='')}" if base_url else None,
+            "inbox_url": f"{base_url}/acquisition/inbox" if base_url else None,
+        }
+
+    def proposal_status(proposal_id: str) -> dict:
+        review = observation_review().get(proposal_id)
+        if review is None:
+            raise ValueError("observation proposal not found")
+        return {**review, **approval_links(proposal_id)}
+
+    def proposal_receipt(proposal_id: str) -> dict:
+        review = proposal_status(proposal_id)
+        return {key: review[key] for key in ("state", "summary", "current", "warnings",
+                                             "approval_url", "inbox_url")}
 
     @server.tool()
     def inspect_pension_independence(mission_id: str | None = None,
@@ -538,16 +563,30 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
             raise ValueError("unknown financial resource") from exc
 
     @server.tool()
+    def get_observation_proposals(proposal_id: str | None = None) -> dict:
+        """Read one proposal in any state, or list pending proposals for this household.
+
+        For a confirmed proposal, use canonical_event_id to verify what was recorded.
+        """
+        if proposal_id is not None:
+            return proposal_status(proposal_id)
+        return {"proposals": [{**review, **approval_links(review["proposal_id"])}
+                              for review in observation_review().pending()]}
+
+    @server.tool()
     def record_account_balance(resource_id: str, amount: float, currency: str, as_at: str,
                                request_id: str, evidence_reference: str | None = None) -> dict:
-        """Create a reviewable governed balance-capture proposal for an authorised account."""
+        """Stage a balance for human approval. Give the approval URL to the operator to open.
+
+        Ask for missing account, effective date or provider figures. Never supply them yourself.
+        """
         try:
             receipt = balance_capture.record_account_balance(
                 resource_id, amount, currency, as_at, request_id, evidence_reference)
         except (McpWriteDenied, ValueError) as exc:
             raise ValueError("account balance capture refused") from exc
         return {"proposal_id": receipt.proposal_id, "envelope_id": receipt.envelope_id,
-                "state": "pending"}
+                **proposal_receipt(receipt.proposal_id)}
 
     @server.tool()
     def propose_financial_observation(resource_id: str, capture_contract_id: str,
@@ -556,10 +595,13 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
                                       valuation_basis: str | None = None,
                                       source: str | None = None,
                                       evidence: dict | None = None) -> dict:
-        """Propose one available contract-backed observation for human confirmation.
+        """Stage one valuation. Give the approval URL to the operator to open in Foundry.
 
-        This stages a pending acquisition proposal only. Canonical confirmation
-        remains on Foundry's acquisition review surface.
+        Ask for missing accounts, effective dates and provider figures. Never infer them.
+        Pass a date without a time if that is all the evidence supplies. A screenshot is
+        reference-only. Supply evidence_reference and evidence with kind, retention, captured_at,
+        identity_shown, observed_fields and declared_fields. Mask all but the last four account digits.
+        Classify each supplied financial field once, including an explicitly supplied valuation_basis.
         """
         try:
             receipt = balance_capture.propose_financial_observation(
@@ -569,13 +611,14 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
                 source=source, evidence=evidence)
         except McpWriteDenied as exc:
             raise ValueError(_observation_refusal_message(exc)) from exc
+        review = proposal_receipt(receipt.proposal_id)
         return {
-            "operation": "propose_financial_observation", "state": "pending",
+            "operation": "propose_financial_observation",
             "proposal_id": receipt.proposal_id, "envelope_id": receipt.envelope_id,
             "resource_id": receipt.resource_id, "capture_contract_id": receipt.contract_id,
             "capture_contract_version": receipt.contract_version,
-            "command_id": receipt.command_id, "summary": receipt.review_summary,
-            "requires_confirmation": True,
+            "command_id": receipt.command_id, **review,
+            "requires_confirmation": review["state"] == "pending",
             "confirmation_surface": "Foundry acquisition review",
         }
 
@@ -588,7 +631,14 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
             income_basis: str, source: str, lineage: str, command_id: str,
             retirement_age: float | None = None, retirement_at: str | float | None = None,
             evidence_reference: str | None = None, evidence: dict | None = None) -> dict:
-        """Stage one complete provider-issued pension illustration for website approval."""
+        """Stage one complete pension illustration. Give the approval URL to the operator to open.
+
+        Ask for a missing pension account, dates or provider figures. Never infer them.
+        Keep date-only values as dates. Submit any current pension balance as a separate valuation.
+        Screenshot evidence is reference-only. Supply evidence_reference and evidence with kind,
+        retention, captured_at, identity_shown, observed_fields and declared_fields. Mask all but the
+        last four account digits. Classify every supplied illustration field except source and lineage.
+        """
         values = {
             "provider": provider, "observed_at": observed_at, "currency": currency,
             "retirement_age": retirement_age, "retirement_at": retirement_at,
@@ -606,10 +656,11 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
             raise ValueError(str(exc)) from exc
         except McpWriteDenied as exc:
             raise ValueError("provider projection proposal refused") from exc
-        return {"operation": "propose_pension_provider_projection", "state": "pending",
+        review = proposal_receipt(receipt.proposal_id)
+        return {"operation": "propose_pension_provider_projection",
                 "proposal_id": receipt.proposal_id, "envelope_id": receipt.envelope_id,
                 "resource_id": receipt.resource_id, "command_id": command_id,
-                "summary": receipt.summary, "requires_confirmation": True,
+                **review, "requires_confirmation": review["state"] == "pending",
                 "confirmation_surface": "Foundry acquisition review"}
 
     return server

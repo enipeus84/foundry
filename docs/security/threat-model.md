@@ -55,6 +55,19 @@ untrusted files and exports       identity provider       model providers
 - **Web boundary.** Application data routes check a signed session
   against one configured email address. Authentication and health routes
   remain public.
+- **MCP observation approval.** The configured MCP principal can stage
+  and read its household's valuations and pension illustrations. Approval
+  links identify a proposal and open the sign-in flow when needed. A
+  signed website session and a CSRF-protected submission are required to
+  resolve a proposal. Foundry checks the household grant, subject and
+  stream from the current log under the same lock as the canonical append.
+  Confirmation also checks that the proposed effect still matches the
+  review shown to the operator.
+- **Reference-only capture evidence.** Foundry keeps the reference, supplied
+  figures, field attribution and extraction metadata. The operator or
+  model provider handles the original screenshot. Foundry cannot verify
+  the image, its retention or the accuracy of the extraction. The evidence
+  grade is the operator's declaration, including when AI extracted values.
 - **Host boundary.** The process environment and filesystem hold the log
   and credentials. Compromise of the host is outside the protection
   offered by the application-level hash chain.
@@ -153,12 +166,17 @@ destroys event-log data.
 the previous event hash. `EventLog.verify()` detects edits, insertions and
 reordering when the attacker does not recompute all affected hashes.
 Deterministic replay makes projections reproducible from an intact log.
+Event writers share an exclusive sidecar lock. Acquisition confirmations
+hold it across the fresh authority and proposal checks, canonical append
+and resolution. A retry matches existing canonical events against their
+drafts before appending missing records.
 
 **Residual risk.** The chain is unkeyed, so a writer who can replace the
 file can recompute it. A valid tail can be removed without detection.
 There is no external head anchor, application-managed immutable storage,
-automated backup or restore drill. The log assumes a single writer and
-does not fsync or provide transaction-level crash guarantees.
+automated backup or restore drill. Writes do not use fsync. Interrupted
+confirmation can continue after a complete log line, while a partially
+written line still requires operator recovery.
 
 **Future improvement.** External head anchoring and verified,
 independently protected backups are already identified architectural

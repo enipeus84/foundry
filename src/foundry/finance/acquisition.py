@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 from foundry.core import vocab
@@ -78,6 +79,12 @@ class FinanceManualDraftContract:
             required = {"entity_id", "subject_id", "amount", "currency", "as_of"}
             if not required <= set(payload):
                 raise AcquisitionError("valuation draft is incomplete")
+            if payload["subject_id"] != observation["subject_id"]:
+                raise AcquisitionError("valuation draft must match its observation subject")
+            if (not isinstance(payload["currency"], str) or not payload["currency"]
+                    or not all(isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+                               for value in (payload["amount"], payload["as_of"]))):
+                raise AcquisitionError("valuation draft has an invalid amount, currency or date")
         elif kind == "finance.position.updated":
             if not ({"quantity", "unit_price", "valuation_date"} & set(payload)):
                 raise AcquisitionError("position update has no observed field")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from itertools import count
 from copy import deepcopy
+import re
 
 import pytest
 
@@ -94,7 +95,9 @@ def test_inbox_requires_session_csrf_escapes_content_and_confirms(environment):
     assert client.post("/acquisition/proposals/proposal-1/confirm").status_code == 403
     csrf = webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation")
     assert client.post("/acquisition/proposals/proposal-1/confirm", params={"csrf": csrf}).status_code == 403
-    confirmed = client.post("/acquisition/proposals/proposal-1/confirm", data={"csrf": csrf})
+    review_state = re.search(r'name="review_state" value="([^"]+)"', page.text).group(1)
+    confirmed = client.post("/acquisition/proposals/proposal-1/confirm",
+                            data={"csrf": csrf, "review_state": review_state})
     assert confirmed.status_code == 303
     assert confirmed.headers["location"] == "/acquisition/proposals/proposal-1/provenance"
     provenance = client.get(confirmed.headers["location"])
@@ -107,14 +110,17 @@ def test_inbox_requires_session_csrf_escapes_content_and_confirms(environment):
 
 def test_retired_target_is_hidden_from_action_queue_but_historical_evidence_survives(environment):
     log = _pending_proposal(environment)
+    client = _client()
+    page = client.get("/acquisition/proposals/proposal-1")
+    review_state = re.search(r'name="review_state" value="([^"]+)"', page.text).group(1)
     log.append("core.telemetry_stream.retired", {
         "stream_id": "units", "reason": "account closed", "retired_at": 2_001.0,
     })
-    client = _client()
     csrf = webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation")
 
     inbox = client.get("/acquisition/inbox")
-    confirmation = client.post("/acquisition/proposals/proposal-1/confirm", data={"csrf": csrf})
+    confirmation = client.post("/acquisition/proposals/proposal-1/confirm",
+                               data={"csrf": csrf, "review_state": review_state})
     evidence = client.get("/acquisition/proposals/proposal-1/evidence")
 
     assert "proposal-1" not in inbox.text

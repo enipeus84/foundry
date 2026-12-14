@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] — Linked observation approval
+
+MCP valuation and pension illustration proposals return a link to a
+signed-in review and expose read-only proposal status. Foundry records
+reference-only evidence and preserves date-only precision. Confirmations
+check current household authority and the reviewed state under the event
+log lock. Pension illustrations have their own approval stream and the
+MCP execute tool for illustrations has been removed.
+
 ## [Unreleased] — RFC-016 Phase 3 Mission Target Management
 
 Completed 2026-08-12 via [PR #47](https://github.com/enipeus84/foundry/pull/47),

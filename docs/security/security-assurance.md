@@ -36,17 +36,46 @@ central route policy or household identity model.
 **Objective.** Ensure an authenticated identity can access only its
 permitted household data and actions.
 
-**Current implementation.** Authorisation is all-or-nothing: the single
-configured email can reach all current application data routes; other
-emails cannot. The current product surface is read-only.
+**Current implementation.** Website sessions use the single configured
+email. Acquisition review and MCP proposal reads are scoped to the
+household. Resolving a proposal or confirming a website pension
+illustration requires an active principal grant for that household.
 
 **Evidence.** Route checks in `src/foundry/mission_control.py` and allowed,
 disallowed and stale-email cases in `tests/test_webauth.py`.
 
 **Maturity.** Prototype against Foundry's household-scoped ambition.
 
-**Missing or future control.** No member isolation, roles, object-level
-permissions, sharing policy or audited grant/revocation model exists.
+**Missing or future control.** Member isolation, roles and sharing policy
+remain outside this single-user configuration.
+
+## Observation approval
+
+**Objective.** Keep authorization to stage a valuation or pension
+illustration separate from the operator's approval of a canonical event.
+
+**Current implementation.** MCP stages inert proposals and returns a link
+that carries a proposal identifier. Sign-in resumes at that page. Confirm
+and Reject require a signed session and a body-only CSRF credential.
+Inside the event-log lock, Foundry reloads the household grant, registered
+subject and stream before a write. Confirm also compares the submitted
+digest with a new review of the proposal, the current record's event ID
+and any warnings. A repeated submission displays the existing outcome.
+A retry can complete missing follow-up records after matching the
+canonical events already appended. The existing website illustration
+flow checks current authority before consuming its one-use review token.
+
+**Evidence.** `src/foundry/eventlog.py`, `src/foundry/core/acquisition.py`,
+`src/foundry/acquisition_web.py`, `src/foundry/operations_web.py` and
+`tests/test_observation_approval.py`.
+
+**Maturity.** Beta for these observation types in the single-user deployment.
+
+**Residual limits.** The system stores a reference and the supplied
+extraction details. Screenshot custody and field attribution are assertions
+and the evidence grade is declared. The human decision and these metadata
+provide an audit trail. Image authenticity and extraction accuracy require
+access to the original evidence.
 
 ## Session integrity
 

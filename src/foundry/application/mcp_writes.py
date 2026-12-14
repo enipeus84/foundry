@@ -341,7 +341,7 @@ def _capture_evidence(evidence: dict[str, Any] | None, reference: str | None,
     identity = evidence.get("identity_shown")
     if identity is not None:
         _evidence_text(identity, "evidence identity_shown")
-        if re.search(r"\d(?:[ .-]*\d){4}", identity):
+        if re.search(r"\d(?:[^\w]*\d){4}", identity):
             raise McpClientSafeDenied("account numbers in evidence identity_shown must be masked to the last four digits")
     observed, declared = evidence["observed_fields"], evidence["declared_fields"]
     if not isinstance(observed, list) or not isinstance(declared, list):

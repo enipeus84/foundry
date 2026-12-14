@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from itertools import count
+import re
 
 import pytest
 
@@ -168,6 +169,15 @@ def _capture_streams(path):
     return log
 
 
+def _confirm_capture(client, proposal_id):
+    url = f"/acquisition/proposals/{proposal_id}"
+    page = client.get(url)
+    return client.post(f"{url}/confirm", data={
+        "csrf": webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation"),
+        "review_state": re.search(r'name="review_state" value="([^"]+)"', page.text).group(1),
+    })
+
+
 def _submit_capture(client, contract_id, stream_id, *, amount="450000", currency="GBP",
                     valid_at="2023-11-14T22:13",
                     evidence_reference=None):
@@ -234,9 +244,7 @@ def test_operations_discovers_contracts_and_creates_an_inert_property_draft(envi
     # The production log contains a legacy list payload. Provenance lookup
     # must skip it rather than crashing after a valid valuation is confirmed.
     log.append("legacy.provenance.txt", [])
-    confirmed = client.post(f"/acquisition/proposals/{proposal.id}/confirm", data={
-        "csrf": webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation"),
-    })
+    confirmed = _confirm_capture(client, proposal.id)
     assert confirmed.status_code == 303
     assert confirmed.headers["location"] == "/missions/mortgage-freedom"
     assert client.get(confirmed.headers["location"]).status_code == 200
@@ -361,7 +369,9 @@ def test_resource_registration_links_active_owner_and_bootstraps_pension_capture
     assert account.name == "Aviva"
     assert [(link.relation, link.target) for link in account.ownership] == [("owner", person.id)]
     targets = CaptureTargetRegistry(log, FinanceCaptureTargetResolver(projection)).for_household(household.id)
-    assert len(targets) == 1 and targets[0].subject_id == account.id and targets[0].property == "pension_balance"
+    assert {(target.subject_id, target.property) for target in targets} == {
+        (account.id, "pension_balance"), (account.id, "pension_provider_projection"),
+    }
     assert "Capture an update" in client.get(registered.headers["location"]).text
 
 
@@ -486,9 +496,7 @@ def test_confirmed_cash_capture_establishes_the_canonical_account_valuation(envi
     assert _submit_capture(client, "cash-balance-update", "cash-value", amount="1500",
                            evidence_reference="cash-statement-2026").status_code == 303
     proposal = next(iter(ProposalInbox(log).proposals.values()))
-    assert client.post(f"/acquisition/proposals/{proposal.id}/confirm", data={
-        "csrf": webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation"),
-    }).status_code == 303
+    assert _confirm_capture(client, proposal.id).status_code == 303
     valuation = next(event for event in log.events() if event["kind"] == "finance.valuation.declared")
     assert valuation["payload"]["subject_id"] == account.id
     assert valuation["payload"]["amount"] == 1500.0
@@ -510,9 +518,7 @@ def test_confirmed_cash_capture_establishes_the_canonical_account_valuation(envi
         assert _submit_capture(client, "cash-balance-update", "cash-value", amount=amount,
                                valid_at=valid_at).status_code == 303
         proposal = next(item for item in ProposalInbox(log).proposals.values() if item.state == "pending")
-        assert client.post(f"/acquisition/proposals/{proposal.id}/confirm", data={
-            "csrf": webauth.csrf_token(ALLOWED, webauth.load_config(), "rfc011-confirmation"),
-        }).status_code == 303
+        assert _confirm_capture(client, proposal.id).status_code == 303
     assert cash_available(1_800_000_000.0).value == 2_000.0
     replayed = FinanceEntityProjection(EventLog(log.path))
     assert max(replayed.valuations_of(account.id), key=lambda item: item.as_of).amount == 2_000.0

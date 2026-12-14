@@ -110,8 +110,12 @@ class CaptureService:
         if defaulted:
             fact["defaulted_fields"] = defaulted
         external_ref = idempotency_key or normalised.get("evidence_reference") or None
+        summary = contract.review_summary(normalised, subject_id=stream.subject_id)
+        if precision.get("valid_at_precision") == "date":
+            summary = (f"{contract.display_name} · {normalised['currency']} {normalised['amount']:,.2f} · "
+                       f"{capture_date_text(normalised['valid_at'], precision)}")
         payload = {"capture_contract": {"identifier": contract.identifier, "version": contract.version},
-                   "review_summary": contract.review_summary(normalised, subject_id=stream.subject_id)}
+                   "review_summary": summary}
         if audit is not None:
             payload["capture_audit"] = {"origin": audit.origin, "principal": audit.principal,
                                         "request_id": audit.request_id, "client": audit.client,
