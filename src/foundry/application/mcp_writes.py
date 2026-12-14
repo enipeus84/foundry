@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
 from hashlib import sha256
 import json
+import re
 from typing import Any
+from unicodedata import category
 
-from foundry.application.capture import CaptureAudit, CaptureService, ProposalReceipt
+from foundry.application.capture import CaptureAudit, CaptureService, ProposalReceipt, capture_date_text
 from foundry.capture_contracts import CaptureValidationError
 from foundry.core.acquisition import AcquisitionError
 from foundry.application.resources import (
@@ -242,6 +245,72 @@ def _proposal_digest(values: dict[str, Any]) -> str:
     return sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _capture_replay(log: EventLog, household_id: str, command_id: str, digest: str) -> dict | None:
+    for event in log.events():
+        if event["kind"] != "application.mcp_capture.proposed":
+            continue
+        payload = event["payload"]
+        if payload.get("household_id") == household_id and payload.get("command_id") == command_id:
+            if payload.get("request_digest") != digest:
+                raise McpClientSafeDenied("command id was already used for a different capture")
+            return payload
+    return None
+
+
+def _evidence_text(value: Any, field: str) -> str:
+    if (not isinstance(value, str) or len(value) > 256
+            or any(category(character) in {"Cc", "Cf"} for character in value)):
+        raise McpClientSafeDenied(f"{field} must be text of at most 256 characters without control characters")
+    return value
+
+
+def _capture_evidence(evidence: dict[str, Any] | None, reference: str | None,
+                      fields: set[str], *, client: str, model: str) -> dict[str, Any] | None:
+    if reference is not None:
+        _evidence_text(reference, "evidence_reference")
+    if evidence is None:
+        return None
+    if not reference or not reference.strip():
+        raise McpClientSafeDenied("evidence_reference is required when evidence details are supplied")
+    required = {"kind", "retention", "observed_fields", "declared_fields"}
+    if (not isinstance(evidence, dict) or not required <= set(evidence)
+            or set(evidence) - (required | {"captured_at", "identity_shown"})):
+        raise McpClientSafeDenied("evidence has missing or unsupported keys")
+    kind = _evidence_text(evidence["kind"], "evidence kind")
+    retention = _evidence_text(evidence["retention"], "evidence retention")
+    if kind not in {"screenshot", "pdf", "statement", "operator_declaration"}:
+        raise McpClientSafeDenied("evidence kind is unsupported")
+    if retention not in {"operator_held", "not_retained"}:
+        raise McpClientSafeDenied("evidence retention is unsupported")
+    captured_at = evidence.get("captured_at")
+    if captured_at is not None:
+        _evidence_text(captured_at, "evidence captured_at")
+        try:
+            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", captured_at):
+                date.fromisoformat(captured_at)
+            elif "T" in captured_at or " " in captured_at:
+                datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
+            else:
+                raise ValueError
+        except ValueError as exc:
+            raise McpClientSafeDenied("evidence captured_at must be an ISO date or timestamp") from exc
+    identity = evidence.get("identity_shown")
+    if identity is not None:
+        _evidence_text(identity, "evidence identity_shown")
+        if re.search(r"\d(?:[ .-]*\d){4}", identity):
+            raise McpClientSafeDenied("account numbers in evidence identity_shown must be masked to the last four digits")
+    observed, declared = evidence["observed_fields"], evidence["declared_fields"]
+    if not isinstance(observed, list) or not isinstance(declared, list):
+        raise McpClientSafeDenied("evidence observed_fields and declared_fields must be lists")
+    supplied = [_evidence_text(field, "evidence field") for field in observed + declared]
+    if set(supplied) != fields or len(supplied) != len(fields):
+        raise McpClientSafeDenied("evidence field lists must cover every supplied financial field exactly once")
+    return {"kind": kind, "retention": retention, "captured_at": captured_at,
+            "identity_shown": identity, "observed_fields": sorted(observed),
+            "declared_fields": sorted(declared), "client": _evidence_text(client, "client"),
+            "witness_model": _evidence_text(model, "model")}
+
+
 @dataclass(frozen=True)
 class McpFinancialResourceWrites:
     log: EventLog
@@ -439,6 +508,7 @@ class McpBalanceCapture:
             currency: str, as_at: str, command_id: str,
             evidence_reference: str | None = None,
             valuation_basis: str | None = None, source: str | None = None,
+            evidence: dict[str, Any] | None = None,
     ) -> FinancialObservationProposalReceipt:
         """Validate and stage one existing contract for human confirmation.
 
@@ -447,84 +517,91 @@ class McpBalanceCapture:
         """
         if not isinstance(command_id, str) or not command_id.strip():
             raise McpClientSafeDenied("command_id is required for idempotent capture")
-        if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
-            raise McpClientSafeDenied("principal is not authorised to mutate this household")
+        with self.log.exclusive():
+            if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
+                raise McpClientSafeDenied("principal is not authorised to mutate this household")
 
-        query = FinancialResourceQuery(self.log, self.household_id)
-        try:
-            resource = query.get_financial_resource(resource_id)
-            availability = query.capture_availability(resource_id)
-        except ResourceNotFound as exc:
-            raise McpClientSafeDenied("financial resource is unavailable") from exc
-        operation = next((item for item in availability["supported_capture_operations"]
-                          if item["contract_id"] == capture_contract_id), None)
-        if operation is None:
-            raise McpClientSafeDenied("capture contract is not available for this resource")
+            query = FinancialResourceQuery(self.log, self.household_id)
+            try:
+                resource = query.get_financial_resource(resource_id)
+                availability = query.capture_availability(resource_id)
+            except ResourceNotFound as exc:
+                raise McpClientSafeDenied("financial resource is unavailable") from exc
+            if (isinstance(currency, str) and re.fullmatch(r"[A-Za-z]{3}", currency)
+                    and currency.upper() != resource["currency"]):
+                raise McpClientSafeDenied("valuation currency must match resource currency")
+            operation = next((item for item in availability["supported_capture_operations"]
+                              if item["contract_id"] == capture_contract_id), None)
+            if operation is None:
+                raise McpClientSafeDenied("capture contract is not available for this resource")
 
-        values: dict[str, Any] = {
-            "amount": str(amount), "currency": currency, "valid_at": as_at,
-        }
-        for name, value in (("evidence_reference", evidence_reference),
-                            ("valuation_basis", valuation_basis), ("source", source)):
-            if value is not None:
-                values[name] = value
-        request = {
-            "operation": "propose_financial_observation",
-            "household_id": self.household_id,
-            "resource_id": resource_id,
-            "capture_contract_id": capture_contract_id,
-            "values": values,
-            "principal": self.principal,
-        }
-        digest = _proposal_digest(request)
-        for event in self.log.events():
-            if event["kind"] != "application.mcp_capture.proposed":
-                continue
-            payload = event["payload"]
-            if (payload.get("household_id") == self.household_id
-                    and payload.get("command_id") == command_id):
-                if payload.get("request_digest") != digest:
-                    raise McpClientSafeDenied("command id was already used for a different capture")
+            values: dict[str, Any] = {
+                "amount": str(amount), "currency": currency, "valid_at": as_at,
+            }
+            for name, value in (("evidence_reference", evidence_reference),
+                                ("valuation_basis", valuation_basis), ("source", source)):
+                if value is not None:
+                    values[name] = value
+            financial_fields = {"amount", "currency", "as_at"}
+            if valuation_basis is not None:
+                financial_fields.add("valuation_basis")
+            evidence_details = _capture_evidence(evidence, evidence_reference, financial_fields,
+                                                 client=self.client, model=self.witness_model)
+            request = {
+                "operation": "propose_financial_observation",
+                "household_id": self.household_id,
+                "resource_id": resource_id,
+                "capture_contract_id": capture_contract_id,
+                "values": values,
+                "principal": self.principal,
+            }
+            if evidence_details is not None:
+                request["evidence"] = {key: value for key, value in evidence_details.items()
+                                       if key not in {"client", "witness_model"}}
+            digest = _proposal_digest(request)
+            replay = _capture_replay(self.log, self.household_id, command_id, digest)
+            if replay is not None:
                 return FinancialObservationProposalReceipt(
-                    payload["proposal_id"], payload["envelope_id"], payload["contract_id"],
-                    payload["contract_version"], resource_id, payload["review_summary"], command_id)
+                    replay["proposal_id"], replay["envelope_id"], replay["contract_id"],
+                    replay["contract_version"], resource_id, replay["review_summary"], command_id)
 
-        capture_service = CaptureService(self.log, household_id=self.household_id)
-        try:
-            contract, normalised = capture_service.normalise(capture_contract_id, values)
-            review_summary = contract.review_summary(normalised, subject_id=resource_id)
-            receipt = capture_service.propose(
-                capture_contract_id, operation["target_id"], values,
-                actor=f"mcp:{self.principal}", channel="manual", idempotency_key=command_id,
-                audit=CaptureAudit("mcp", self.principal, command_id,
-                                   self.client, self.witness_model))
-        except LookupError as exc:
-            # A target identifier is household-scoped; never reflect it through MCP.
-            raise McpClientSafeDenied("capture target is unavailable") from exc
-        except CaptureValidationError as exc:
-            # This is the deliberately bounded capture-contract validation
-            # vocabulary.  It is a ValueError subclass, so it must be handled
-            # before generic parser or implementation failures.
-            raise McpClientSafeDenied(str(exc)) from exc
-        except (AcquisitionError, ValueError, TypeError) as exc:
-            raise McpWriteDenied("financial observation proposal refused") from exc
-        except Exception as exc:
-            # Keep unexpected implementation failures observable in server-side
-            # exception chaining, but never reflect their text through MCP.
-            raise McpWriteDenied("financial observation proposal refused") from exc
+            capture_service = CaptureService(self.log, household_id=self.household_id)
+            try:
+                contract, normalised, precision = capture_service.normalise(capture_contract_id, values)
+                effective = capture_date_text(normalised["valid_at"], precision)
+                review_summary = f"{normalised['currency']} {normalised['amount']:,.2f} as of {effective}"
+                receipt = capture_service.propose(
+                    capture_contract_id, operation["target_id"], values,
+                    actor=f"mcp:{self.principal}", channel="manual", idempotency_key=command_id,
+                    audit=CaptureAudit("mcp", self.principal, command_id,
+                                       self.client, self.witness_model), evidence=evidence_details)
+            except LookupError as exc:
+                # A target identifier is household-scoped; never reflect it through MCP.
+                raise McpClientSafeDenied("capture target is unavailable") from exc
+            except CaptureValidationError as exc:
+                # This is the deliberately bounded capture-contract validation
+                # vocabulary.  It is a ValueError subclass, so it must be handled
+                # before generic parser or implementation failures.
+                raise McpClientSafeDenied(str(exc)) from exc
+            except (AcquisitionError, ValueError, TypeError) as exc:
+                raise McpWriteDenied("financial observation proposal refused") from exc
+            except Exception as exc:
+                # Keep unexpected implementation failures observable in server-side
+                # exception chaining, but never reflect their text through MCP.
+                raise McpWriteDenied("financial observation proposal refused") from exc
 
-        self.log.append("application.mcp_capture.proposed", {
-            "operation": "propose_financial_observation", "command_id": command_id,
-            "request_digest": digest, "household_id": self.household_id,
-            "resource_id": resource_id, "contract_id": contract.identifier,
-            "contract_version": contract.version, "proposal_id": receipt.proposal_id,
-            "envelope_id": receipt.envelope_id, "review_summary": review_summary,
-            "principal": self.principal, "client": self.client,
-            "witness_model": self.witness_model,
-        }, actor=f"mcp:{self.principal}")
-        return FinancialObservationProposalReceipt(
-            receipt.proposal_id, receipt.envelope_id, contract.identifier,
-            contract.version, resource_id, review_summary, command_id)
+            self.log.append("application.mcp_capture.proposed", {
+                "operation": "propose_financial_observation", "command_id": command_id,
+                "request_digest": digest, "household_id": self.household_id,
+                "resource_id": resource_id, "contract_id": contract.identifier,
+                "contract_version": contract.version, "proposal_id": receipt.proposal_id,
+                "envelope_id": receipt.envelope_id, "review_summary": review_summary,
+                "principal": self.principal, "client": self.client,
+                "witness_model": self.witness_model,
+            }, actor=f"mcp:{self.principal}")
+            return FinancialObservationProposalReceipt(
+                receipt.proposal_id, receipt.envelope_id, contract.identifier,
+                contract.version, resource_id, review_summary, command_id)
 
     def record_account_balance(self, resource_id: str, amount: float, currency: str, as_at: str,
                                request_id: str, evidence_reference: str | None = None) -> ProposalReceipt:

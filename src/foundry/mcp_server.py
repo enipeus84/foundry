@@ -554,7 +554,8 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
                                       amount: float, currency: str, as_at: str,
                                       command_id: str, evidence_reference: str | None = None,
                                       valuation_basis: str | None = None,
-                                      source: str | None = None) -> dict:
+                                      source: str | None = None,
+                                      evidence: dict | None = None) -> dict:
         """Propose one available contract-backed observation for human confirmation.
 
         This stages a pending acquisition proposal only. Canonical confirmation
@@ -565,7 +566,7 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
                 resource_id=resource_id, capture_contract_id=capture_contract_id,
                 amount=amount, currency=currency, as_at=as_at, command_id=command_id,
                 evidence_reference=evidence_reference, valuation_basis=valuation_basis,
-                source=source)
+                source=source, evidence=evidence)
         except McpWriteDenied as exc:
             raise ValueError(_observation_refusal_message(exc)) from exc
         return {

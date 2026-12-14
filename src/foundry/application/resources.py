@@ -509,14 +509,18 @@ class FinancialResourceQuery:
     def _valuation_record(self, valuation, event: dict[str, Any]) -> dict[str, Any]:
         payload = event["payload"]
         observation = payload.get("observation") if isinstance(payload.get("observation"), dict) else {}
-        evidence_reference = observation.get("external_document_ref")
+        evidence_reference = observation.get("evidence_reference") or observation.get("external_document_ref")
         source = evidence_reference or valuation.source
+        precision = observation.get("valid_at_precision", "not_recorded")
+        as_of = observation["valid_on"] if precision == "date" else self._when(valuation.as_of)
+        date_summary = f"{as_of} (time not stated)" if precision == "date" else as_of
         record = {
             "summary": f"{self._money(valuation.amount, valuation.currency)} | "
-                       f"{self._when(valuation.as_of)}" + (f" | {source}" if source else ""),
+                       f"{date_summary}" + (f" | {source}" if source else ""),
             "amount": valuation.amount,
             "currency": valuation.currency,
-            "as_of": self._when(valuation.as_of),
+            "as_of": as_of,
+            "as_of_precision": precision,
             "valuation_basis": valuation.valuation_basis,
             "evidence": ({"description": evidence_reference,
                           "kind": "external evidence reference"} if evidence_reference else

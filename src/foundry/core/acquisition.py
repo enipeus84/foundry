@@ -696,6 +696,10 @@ class ManualInterpreter:
         observation = {"stream_id": stream.id, "subject_id": subject_id, "kind": kind,
                        "valid_at": valid_at, "observed_at": observed_at,
                        "external_document_ref": external_document_ref}
+        for field in ("evidence_reference", "evidence", "valid_at_precision", "valid_on",
+                      "defaulted_fields"):
+            if field in fact:
+                observation[field] = fact[field]
         if "value" in fact:
             if not isinstance(fact["value"], (int, float)) or isinstance(fact["value"], bool):
                 raise AcquisitionError("observation value must be numeric")
