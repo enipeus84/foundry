@@ -15,6 +15,7 @@ from foundry.core.acquisition import (  # noqa: E402
     AssetRegistration, AssetRegistry, EvidenceVault, TelemetryStream, TelemetryStreamRegistry,
 )
 from foundry.core.entities import declare_party  # noqa: E402
+from foundry.core.principal_authority import grant_principal_household_authority  # noqa: E402
 from foundry.eventlog import EventLog  # noqa: E402
 from foundry.finance import entities as finance  # noqa: E402
 from foundry.web import app  # noqa: E402
@@ -49,6 +50,7 @@ def _pending_proposal(path, payload=None):
     payload = payload or b'{"evidence_marker":"captured evidence for proposal-1","observations":[{"quantity":4.0}]}'
     payload_hash, payload_ref = vault.put(payload, ALLOWED)
     household = declare_party(log, "household")
+    grant_principal_household_authority(log, ALLOWED, household.id)
     account = finance.declare_account(log, "checking", "GBP", name="Canonical account")
     AssetRegistry(log, entity_exists=lambda subject_id: subject_id == account.id).register(
         AssetRegistration(account.id, "finance", household.id))

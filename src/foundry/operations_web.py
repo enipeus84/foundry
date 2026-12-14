@@ -30,6 +30,7 @@ from foundry.core.acquisition import (
     ValuationLenses,
 )
 from foundry.core.capture_targets import CaptureTargetRegistry
+from foundry.core.principal_authority import PrincipalHouseholdAuthority
 from foundry.finance.capture_targets import FinanceCaptureTargetResolver, finance_asset_registry
 from foundry.finance import entities as finance_entities
 from foundry.finance.entities import FinanceEntityProjection
@@ -738,16 +739,22 @@ async def pension_projection_confirm(request: Request):
             raise PermissionError
         token_id, reviewed = _verified_projection_review(
             fields["review_token"], email, cfg)
-        console = _console(request)
-        household = _household(console)
-        eligible = {
-            account.id for account in _pension_accounts(console, household or "")}
-        if reviewed.account_id not in eligible:
-            raise LookupError
-        _consume_projection_review(console.log, token_id, email)
-        record = record_pension_provider_projection(
-            console.log, actor=email,
-            **_canonical_projection_payload(reviewed))
+        with _console(request).log.exclusive():
+            console = _console(request)
+            household = _household(console)
+            if household is None or not PrincipalHouseholdAuthority(console.log).permits_write(email, household):
+                return HTMLResponse(
+                    "You no longer have authority to change this household. Nothing was recorded.",
+                    status_code=403)
+            eligible = {account.id for account in _pension_accounts(console, household)}
+            registration = _asset_registry(console).registrations.get(reviewed.account_id)
+            if (reviewed.account_id not in eligible
+                    or (registration is not None and registration.household_id != household)):
+                raise LookupError
+            _consume_projection_review(console.log, token_id, email)
+            record = record_pension_provider_projection(
+                console.log, actor=email,
+                **_canonical_projection_payload(reviewed))
     except PermissionError:
         return HTMLResponse("Forbidden", status_code=403)
     except LookupError:

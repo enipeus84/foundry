@@ -22,13 +22,16 @@ from foundry.core.acquisition import (
     EvidenceVault, IdentityIndex, ProposalInbox, ProvenanceService, TelemetryStreamRegistry,
     redact_credentials,
 )
+from foundry.core.principal_authority import PrincipalHouseholdAuthority
 from foundry.finance.acquisition import FINANCE_MANUAL_DRAFT_CONTRACT
 from foundry.finance.capture_targets import finance_asset_registry
+from foundry.finance.entities import FinanceEntityProjection
 from foundry.mission_control import _as_of, _footer, _render
 
 
 router = APIRouter()
 _PURPOSE = "rfc011-confirmation"
+_AUTHORITY_LOST = "You no longer have authority to change this household. Nothing was recorded."
 
 
 def _email(request: Request) -> str | None:
@@ -242,28 +245,34 @@ def provenance(request: Request, proposal_id: str):
                   f"<p><a href=\"/acquisition/inbox\">Back to inbox</a></p></article>"])
 
 
-def _gate(request: Request, proposal_id: str, csrf: str | None):
-    email = _email(request)
-    if email is None:
-        return None, RedirectResponse("/login", status_code=303)
-    cfg = webauth.load_config()
-    if not webauth.verify_csrf(csrf, email, cfg, _PURPOSE):
-        return None, HTMLResponse("Forbidden", status_code=403)
-    console = _console(request)
+def _gate(console, proposal_id: str):
     proposals = ProposalInbox(console.log)
     proposal = proposals.proposals.get(proposal_id)
     if proposal is None or proposal.household_id != _household_id(console):
         return None, HTMLResponse("Not found", status_code=404)
     registry = _asset_registry(console)
-    for observation in proposal.observations:
-        subject_id = observation.get("subject_id")
-        registration = registry.registrations.get(subject_id)
-        if (not isinstance(subject_id, str) or not registry.entity_exists(subject_id)
-                or registration is None or registration.household_id != proposal.household_id):
-            return None, HTMLResponse("Not found", status_code=404)
     return ConfirmationGate(console.log, proposals, TelemetryStreamRegistry(console.log),
                             IdentityIndex(console.log), registry,
                             FINANCE_MANUAL_DRAFT_CONTRACT), None
+
+
+def _require_write_authority(console, proposal, email: str) -> None:
+    if not PrincipalHouseholdAuthority(console.log).permits_write(email, proposal.household_id):
+        raise PermissionError(_AUTHORITY_LOST)
+    registry = _asset_registry(console)
+    finance = FinanceEntityProjection(console.log)
+    for observation in proposal.observations:
+        subject_id = observation.get("subject_id")
+        if not isinstance(subject_id, str):
+            raise LookupError(subject_id)
+        registration = registry.registrations.get(subject_id)
+        if (not registry.entity_exists(subject_id)
+                or registration is None or registration.household_id != proposal.household_id):
+            raise LookupError(subject_id)
+        subject = (finance.accounts.get(subject_id) or finance.assets.get(subject_id)
+                   or finance.obligations.get(subject_id))
+        if subject is not None and subject.status != "active":
+            raise AcquisitionError("proposal target is retired")
 
 
 async def _form_csrf(request: Request) -> str | None:
@@ -287,26 +296,43 @@ async def _form_csrf(request: Request) -> str | None:
 @router.post("/acquisition/proposals/{proposal_id}/confirm")
 async def confirm(request: Request, proposal_id: str):
     csrf = await _form_csrf(request)
-    gate, error = _gate(request, proposal_id, csrf)
-    if error is not None:
-        return error
-    console = _console(request)
-    proposal = ProposalInbox(console.log).proposals[proposal_id]
-    try:
-        gate.confirm(proposal_id, actor=_email(request) or "")
-    except AcquisitionError as exc:
-        return HTMLResponse("Confirmation refused: " + html.escape(str(exc)), status_code=409)
-    return RedirectResponse(_confirmed_return_path(console, proposal), status_code=303)
+    return _resolve(request, proposal_id, csrf, confirming=True)
 
 
 @router.post("/acquisition/proposals/{proposal_id}/reject")
 async def reject(request: Request, proposal_id: str):
     csrf = await _form_csrf(request)
-    gate, error = _gate(request, proposal_id, csrf)
-    if error is not None:
-        return error
+    return _resolve(request, proposal_id, csrf, confirming=False)
+
+
+def _resolve(request: Request, proposal_id: str, csrf: str | None, *, confirming: bool):
+    email = _email(request)
+    if email is None:
+        return RedirectResponse("/login", status_code=303)
+    if not webauth.verify_csrf(csrf, email, webauth.load_config(), _PURPOSE):
+        return HTMLResponse("Forbidden", status_code=403)
     try:
-        gate.reject(proposal_id, actor=_email(request) or "", reason="rejected from authenticated inbox")
+        with _console(request).log.exclusive():
+            console = _console(request)
+            gate, error = _gate(console, proposal_id)
+            if error is not None:
+                return error
+            proposal = gate.inbox.proposals[proposal_id]
+
+            def precondition(pending):
+                _require_write_authority(console, pending, email)
+
+            if confirming:
+                gate.confirm(proposal_id, actor=email, precondition=precondition)
+                destination = _confirmed_return_path(console, proposal)
+            else:
+                gate.reject(proposal_id, actor=email, reason="rejected from authenticated inbox",
+                            precondition=precondition)
+                destination = "/acquisition/inbox"
+    except PermissionError as exc:
+        return HTMLResponse(html.escape(str(exc)), status_code=403)
+    except LookupError:
+        return HTMLResponse("Not found", status_code=404)
     except AcquisitionError as exc:
-        return HTMLResponse("Rejection refused: " + html.escape(str(exc)), status_code=409)
-    return RedirectResponse("/acquisition/inbox", status_code=303)
+        return HTMLResponse("Review refused: " + html.escape(str(exc)), status_code=409)
+    return RedirectResponse(destination, status_code=303)

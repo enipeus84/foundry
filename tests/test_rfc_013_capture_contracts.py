@@ -26,6 +26,7 @@ from foundry.core.capture_targets import CaptureTargetRegistry  # noqa: E402
 from foundry.core.entities import declare_party  # noqa: E402
 from foundry.core.entities import EntityProjection, join_household, update_party  # noqa: E402
 from foundry.core.metrics import MetricRegistry, MetricRequest  # noqa: E402
+from foundry.core.principal_authority import grant_principal_household_authority  # noqa: E402
 from foundry.core.scope import Subject  # noqa: E402
 from foundry.eventlog import EventLog  # noqa: E402
 from foundry.finance import entities as finance  # noqa: E402
@@ -144,6 +145,7 @@ def test_inbox_timestamp_rendering_rejects_unrenderable_stored_values():
 def _capture_streams(path):
     log = EventLog(path / "events.jsonl")
     household = declare_party(log, "household")
+    grant_principal_household_authority(log, ALLOWED, household.id)
     pension = finance.declare_account(log, "pension", "GBP", name="Pension")
     cash = finance.declare_account(log, "checking", "GBP", name="Cash")
     property_ = finance.declare_asset(log, "property", "GBP", name="Home")
@@ -458,6 +460,7 @@ def test_bootstrap_failure_is_not_misdiagnosed_as_missing_resource(environment):
 def test_confirmed_cash_capture_establishes_the_canonical_account_valuation(environment):
     log = EventLog(environment / "events.jsonl")
     household = declare_party(log, "household")
+    grant_principal_household_authority(log, ALLOWED, household.id)
     person = declare_party(log, "person")
     join_household(log, person.id, household.id)
     account = finance.declare_account(log, "checking", "GBP", liquidity_classification="liquid")

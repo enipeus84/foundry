@@ -14,6 +14,7 @@ from foundry import webauth  # noqa: E402
 from foundry.core.metrics import MetricRequest  # noqa: E402
 from foundry.core.mission_assessment import MissionAssessmentRequest  # noqa: E402
 from foundry.core.scope import Subject  # noqa: E402
+from foundry.core.principal_authority import grant_principal_household_authority  # noqa: E402
 from foundry.demo_data import build  # noqa: E402
 from foundry.eventlog import EventLog  # noqa: E402
 from foundry.finance.pension_projection import (  # noqa: E402
@@ -74,7 +75,10 @@ def _values(default_account_id, **changes):
 
 
 def _seed(tmp_path):
-    return build(EventLog(tmp_path / "events.jsonl"), as_of=AS_OF)
+    log = EventLog(tmp_path / "events.jsonl")
+    household = build(log, as_of=AS_OF)
+    grant_principal_household_authority(log, ALLOWED, household.household_id)
+    return household
 
 
 def _confirmation_fields(review):
