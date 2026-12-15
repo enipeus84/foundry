@@ -37,7 +37,7 @@ foundry-mcp = "foundry.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-foundry = ["static/*.webp", "static/*.js"]
+foundry = ["static/*.webp", "static/*.js", "integrity_baseline.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

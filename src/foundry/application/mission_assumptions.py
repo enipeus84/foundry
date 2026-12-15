@@ -13,7 +13,7 @@ from foundry.core import grammar
 from foundry.core.entities import EntityProjection
 from foundry.core.mission_assessment import MissionAssessmentRegistry
 from foundry.core.mission_targets import MissionTargetProjection
-from foundry.eventlog import EventLog
+from foundry.eventlog import EventLog, governed_write
 from foundry.finance.entities import AssumptionSet, FinanceEntityProjection
 from foundry.finance.mission_assessment import ProjectionInputs, POLICY_ID as FI_POLICY_ID
 from foundry.finance.missions import FINANCE_MISSION_DEFINITIONS
@@ -162,6 +162,7 @@ class MissionAssumptionService:
             raise MissionAssumptionError(str(exc)) from exc
         return mission, canonical
 
+    @governed_write
     def declare(self, *, mission_id: str, household_id: str, assumptions: dict[str, Any],
                 actor: str = "user", version: str = "v1") -> dict[str, Any]:
         mission, canonical_values = self._payload(mission_id, household_id, assumptions)
@@ -188,6 +189,7 @@ class MissionAssumptionService:
                             {"proposal_id": proposal_id, "request_digest": digest, **values}, actor=f"mcp:{principal}")
         return {"proposal_id": proposal_id, "request_digest": digest}
 
+    @governed_write
     def execute(self, *, proposal_id: str, mission_id: str, household_id: str,
                 assumptions: dict[str, Any], principal: str, command_id: str) -> dict[str, Any]:
         if not command_id.strip():

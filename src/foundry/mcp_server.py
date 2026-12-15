@@ -5,6 +5,8 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 from foundry import webauth
 from foundry.application.mcp_context import (
@@ -29,9 +31,23 @@ from foundry.application.observation_review import ObservationReview
 from foundry.application.pension_mission import PensionMissionQueryError, PensionMissionQueryService
 from foundry.application.pension_timing import PensionTimingError, PensionTimingService
 from foundry.application.resources import FinancialResourceQuery, ResourceNotFound
+from foundry.integrity import IntegrityError
 
 
 _GENERIC_OBSERVATION_REFUSAL = "financial observation proposal refused"
+
+
+class FoundryMCP(FastMCP):
+    async def call_tool(self, name, arguments):
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            refusal = exc.__cause__
+            if not isinstance(refusal, IntegrityError):
+                raise
+            return CallToolResult(
+                isError=True, content=[TextContent(type="text", text=str(refusal))],
+                structuredContent=refusal.as_dict())
 
 
 def _observation_refusal_message(exc: McpWriteDenied) -> str:
@@ -73,10 +89,15 @@ def create_mcp_server(query: FinancialResourceQuery | None = None,
     pension_timing = PensionTimingService(query.log, active_principal.household_id)
     mortgage_mission = MortgageMissionQueryService(
         query.log, active_principal.household_id)
-    server = FastMCP("Foundry", instructions="Governed household finance and Mission access.",
+    server = FoundryMCP("Foundry", instructions="Governed household finance and Mission access.",
                      streamable_http_path=streamable_http_path, host=host,
                      transport_security=transport_security, auth=auth,
                      auth_server_provider=auth_server_provider)
+
+    @server.tool()
+    def get_integrity_status() -> dict:
+        """Read current log integrity and governed write availability."""
+        return query.log.integrity_status().as_dict()
 
     def observation_review() -> ObservationReview:
         return ObservationReview(query.log, active_principal.household_id)

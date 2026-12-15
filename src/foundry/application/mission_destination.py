@@ -18,7 +18,7 @@ from foundry.core.entities import EntityProjection, Mission
 from foundry.core.mission_assessment import MissionAssessmentRegistry
 from foundry.core.mission_targets import MissionTargetProjection
 from foundry.core.principal_authority import PrincipalHouseholdAuthority
-from foundry.eventlog import EventLog
+from foundry.eventlog import EventLog, governed_write
 from foundry.finance.mission_targets import FinanceTargetMetricResolver
 from foundry.finance.missions import register_finance_mission_definitions
 
@@ -147,6 +147,7 @@ class MissionDestinationService:
         }, actor=f"mcp:{self.principal}")
         return {"proposal_id": proposal_id, "request_digest": digest, "state": "proposed"}
 
+    @governed_write
     def execute_mission_target_metric(self, *, mission_id: str, target_metric: str,
                                       reason: str, proposal_id: str,
                                       command_id: str) -> dict[str, Any]:

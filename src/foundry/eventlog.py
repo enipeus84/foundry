@@ -27,20 +27,27 @@ import logging
 import time
 import uuid
 from contextlib import contextmanager
+from functools import wraps
 from os import SEEK_END, getpid
 from pathlib import Path
 from threading import local
 from typing import Iterator
 
+from . import integrity
+from .integrity import GENESIS_HASH, IntegrityError, canonical_json as _canonical
+
 log = logging.getLogger("foundry.eventlog")
 
-GENESIS_HASH = "0" * 64
 _exclusive_paths = local()
 
 
-def _canonical(obj: dict) -> str:
-    """Deterministic JSON serialisation, so hashes are stable."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def governed_write(command):
+    """Guard a composed command on a service that owns an EventLog."""
+    @wraps(command)
+    def run(self, *args, **kwargs):
+        with self.log.writing():
+            return command(self, *args, **kwargs)
+    return run
 
 
 class EventLog:
@@ -48,9 +55,35 @@ class EventLog:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if not self.path.exists():
-            self.path.touch()
+        if not integrity.baseline_required():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.path.exists():
+                self.path.touch()
+
+    def _inspect(self, raw: bytes | None) -> integrity.IntegrityStatus:
+        return integrity.inspect_snapshot(
+            raw, required=integrity.baseline_required(), baseline_path=integrity.BASELINE_PATH)
+
+    def integrity_status(self) -> integrity.IntegrityStatus:
+        try:
+            raw = self.path.read_bytes()
+        except FileNotFoundError:
+            raw = None
+        except OSError:
+            return integrity.IntegrityStatus("FAILED", 0, (integrity.Finding("unreadable_log"),))
+        return self._inspect(raw)
+
+    def require_writable(self) -> None:
+        report = self.integrity_status()
+        if not report.writes_permitted:
+            raise IntegrityError(report)
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """Reject a governed operation before it starts applying effects."""
+        with self.exclusive():
+            self.require_writable()
+            yield
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
@@ -63,7 +96,12 @@ class EventLog:
         if key in held:
             yield
             return
-        with path.with_name(path.name + ".lock").open("a") as sidecar:
+        try:
+            sidecar = path.with_name(path.name + ".lock").open("a")
+        except OSError:
+            self.require_writable()
+            raise
+        with sidecar:
             fcntl.flock(sidecar.fileno(), fcntl.LOCK_EX)
             held.add(key)
             try:
@@ -82,33 +120,55 @@ class EventLog:
         named model. This matters: when a model derives a claim, the model's
         identity is part of the provenance, not an invisible substrate.
         """
-        with self.exclusive(), self.path.open("a+", encoding="utf-8") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        with self.exclusive():
             try:
-                prev = self._scan_last_hash_locked(f)
-                event = {
-                    "id": str(uuid.uuid4()),
-                    "ts": time.time(),
-                    "kind": kind,
-                    "actor": actor,
-                    "payload": payload,
-                    "prev_hash": prev,
-                }
-                event["hash"] = hashlib.sha256(
-                    (_canonical({k: v for k, v in event.items() if k != "hash"})).encode()
-                ).hexdigest()
-                f.seek(0, SEEK_END)
-                f.write(_canonical(event) + "\n")
-                f.flush()
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                handle = self.path.open("r+b")
+            except FileNotFoundError:
+                self.require_writable()
+                handle = self.path.open("x+b")
+            except OSError:
+                self.require_writable()
+                raise
+            with handle as f:
+                event = self._append_locked(f, kind, payload, actor)
         log.debug("appended %s event %s", kind, event["id"])
+        return event
+
+    def _append_locked(self, f, kind, payload, actor) -> dict:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            report = self._inspect(f.read())
+            if not report.writes_permitted:
+                raise IntegrityError(report)
+            event = {
+                "id": str(uuid.uuid4()),
+                "ts": time.time(),
+                "kind": kind,
+                "actor": actor,
+                "payload": payload,
+                "prev_hash": report.tail_hash,
+            }
+            if event["id"] in report.event_ids:
+                raise IntegrityError(integrity.IntegrityStatus(
+                    "FAILED", report.event_count, (integrity.Finding("duplicate_event_id"),)))
+            event["hash"] = hashlib.sha256(_canonical(event).encode()).hexdigest()
+            f.seek(0, SEEK_END)
+            f.write((_canonical(event) + "\n").encode())
+            f.flush()
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
         return event
 
     # ------------------------------------------------------------------- read
 
     def events(self) -> Iterator[dict]:
-        with self.path.open(encoding="utf-8") as f:
+        try:
+            handle = self.path.open(encoding="utf-8")
+        except FileNotFoundError:
+            if integrity.baseline_required():
+                return
+            raise
+        with handle as f:
             for line in f:
                 line = line.strip()
                 if line:
@@ -139,14 +199,3 @@ class EventLog:
                 return False
             prev = e["hash"]
         return True
-
-    # ---------------------------------------------------------------- private
-
-    def _scan_last_hash_locked(self, handle) -> str:
-        handle.seek(0)
-        last = GENESIS_HASH
-        for line in handle:
-            line = line.strip()
-            if line:
-                last = json.loads(line)["hash"]
-        return last

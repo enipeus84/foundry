@@ -285,11 +285,10 @@ def _git_commit() -> str:
     return "unknown"
 
 
-def _system_health(console: Console) -> list[tuple[str, str, bool]]:
+def _system_health(console: Console, integrity_status=None) -> list[tuple[str, str, bool]]:
     """(label, value, ok) triples for the footer. Every check is a
     real check — nothing here is decorative."""
-    kernel_ok = console.log.verify()
-    event_count = sum(1 for _ in console.log.events())
+    integrity_status = integrity_status or console.log.integrity_status()
 
     # Replay parity, the substrate's own correctness oracle, run live:
     # two independent rebuilds of Core entity state must agree exactly.
@@ -303,10 +302,8 @@ def _system_health(console: Console) -> list[tuple[str, str, bool]]:
     finance_count = sum(1 for m in metric_ids if m.startswith("finance."))
     tests = _test_count()
 
-    kernel_value = (f"HASH CHAIN OK · {event_count} EVENTS" if kernel_ok
-                    else "HASH CHAIN BROKEN")
     return [
-        ("KERNEL", kernel_value, kernel_ok),
+        ("KERNEL", integrity_status.message, integrity_status.writes_permitted),
         ("CORE", f"{len(console.entities.parties)} PARTIES / "
                  f"{len(console.entities.missions)} MISSIONS", True),
         ("FINANCE", f"{finance_count} METRICS", finance_count > 0),
@@ -1004,11 +1001,17 @@ def _render(title: str, body: str, as_of: float, active_path: str) -> HTMLRespon
 
 def _footer(console: Console) -> str:
     items = []
-    for label, value, ok in _system_health(console):
+    status = console.log.integrity_status()
+    for label, value, ok in _system_health(console, status):
         klass = "ok" if ok else "bad"
         items.append(f'<div class="item"><b>{html.escape(label)}</b>'
                      f'<span class="{klass}">{html.escape(value)}</span></div>')
-    return "<footer>" + "\n".join(items) + "</footer>"
+    banner = ""
+    if status.status != "INTACT":
+        banner = ('<aside role="status" class="warn integrity-warning">'
+                  + html.escape(status.message)
+                  + ' · <a href="/integrity">Integrity details</a></aside>')
+    return banner + "<footer>" + "\n".join(items) + "</footer>"
 
 
 # -------------------------------------------------------------------- pages

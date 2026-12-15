@@ -20,7 +20,7 @@ from foundry.core.identity import (
     declare_person_date_of_birth,
     parse_date_of_birth,
 )
-from foundry.eventlog import EventLog
+from foundry.eventlog import EventLog, governed_write
 from foundry.finance.pension_evidence import record_pension_evidence
 
 
@@ -112,6 +112,7 @@ class PensionTimingService:
         return self._propose(self._state_pension_values(
             person_id, state_pension_age, effective_at, source, lineage, confidence, principal))
 
+    @governed_write
     def _execute(self, proposal_id: str, command_id: str, values: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(command_id, str) or not command_id.strip():
             raise PensionTimingError("command_id is required")

@@ -200,5 +200,5 @@ class FinanceCaptureTargetBootstrap:
 
 
 def bootstrap_finance_capture_targets(log: EventLog, household_id: str, *, actor: str = "runtime_bootstrap") -> CaptureTargetBootstrapResult:
-    with log.exclusive():
+    with log.writing():
         return FinanceCaptureTargetBootstrap(log, household_id, actor=actor).run()

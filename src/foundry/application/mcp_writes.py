@@ -22,6 +22,7 @@ from foundry.application.resources import (
 )
 from foundry.core.principal_authority import PrincipalHouseholdAuthority
 from foundry.eventlog import EventLog
+from foundry.integrity import IntegrityError
 from foundry.finance.capture_targets import FinanceCaptureTargetResolver
 from foundry.finance.entities import FinanceEntityProjection
 from foundry.finance.pension_projection import (
@@ -95,7 +96,7 @@ class McpPensionProviderProjectionCapture:
                 evidence: dict[str, Any] | None = None) -> PensionProviderProjectionProposalReceipt:
         if not isinstance(command_id, str) or not command_id.strip():
             raise McpClientSafeDenied("command_id is required for idempotent capture")
-        with self.log.exclusive():
+        with self.log.writing():
             if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
                 raise McpClientSafeDenied("principal is not authorised to mutate this household")
             try:
@@ -161,6 +162,8 @@ class McpPensionProviderProjectionCapture:
                 receipt = CaptureService(self.log, household_id=self.household_id).propose_fact(
                     self.household_id, stream_id, fact, actor=actor, channel="manual", external_ref=command_id,
                     payload={"review_summary": summary, "capture_audit": audit})
+            except IntegrityError:
+                raise
             except Exception as exc:
                 raise McpWriteDenied("provider illustration proposal refused") from exc
             self.log.append("application.mcp_capture.proposed", {
@@ -561,7 +564,7 @@ class McpBalanceCapture:
         """
         if not isinstance(command_id, str) or not command_id.strip():
             raise McpClientSafeDenied("command_id is required for idempotent capture")
-        with self.log.exclusive():
+        with self.log.writing():
             if not PrincipalHouseholdAuthority(self.log).permits_write(self.principal, self.household_id):
                 raise McpClientSafeDenied("principal is not authorised to mutate this household")
 
@@ -629,6 +632,8 @@ class McpBalanceCapture:
                 raise McpClientSafeDenied(str(exc)) from exc
             except (AcquisitionError, ValueError, TypeError) as exc:
                 raise McpWriteDenied("financial observation proposal refused") from exc
+            except IntegrityError:
+                raise
             except Exception as exc:
                 # Keep unexpected implementation failures observable in server-side
                 # exception chaining, but never reflect their text through MCP.

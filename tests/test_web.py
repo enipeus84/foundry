@@ -41,6 +41,20 @@ def test_health_returns_ok_json():
     assert body["version"] == __version__
 
 
+def test_integrity_status_remains_available_and_missing_log_refuses_bootstrap(monkeypatch, tmp_path, caplog):
+    from foundry.web import _bootstrap_capture_targets
+    monkeypatch.setenv("FOUNDRY_REQUIRE_INTEGRITY_BASELINE", "true")
+    _bootstrap_capture_targets()
+    assert "bootstrap refused" in caplog.text
+    assert app.state.capture_target_bootstrap_diagnostic["code"] == "integrity_write_refused"
+    assert not (tmp_path / "events.jsonl").exists()
+    status = client().get("/integrity").json()
+    assert status["status"] == "FAILED"
+    assert {"code": "missing_log", "line": None} in status["findings"]
+    assert "Writes refused" in client().get("/").text
+    assert TestClient(app).get("/integrity", follow_redirects=False).status_code == 303
+
+
 def test_release_version_is_not_stale():
     assert __version__ == "1.7.0"
 
@@ -55,7 +69,7 @@ def test_home_renders_mission_control_even_on_an_empty_log():
     assert "MISSION CONTROL" in html
     assert "FLIGHT PLAN" in html
     assert "NO ACTIVE MISSION" in html
-    assert "HASH CHAIN OK" in html  # the system-health footer is always present
+    assert "INTACT · 0 events · Chain verified" in html
 
 
 def test_composition_root_registers_mission_target_management():

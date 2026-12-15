@@ -497,6 +497,13 @@ class ManualAcquisitionProvider:
             _identifier(external_ref, "external reference")
         self._validate_payload(payload)
         raw = _stable(payload).encode("utf-8")
+        with self.log.writing():
+            return self._record_capture(
+                stream_id, raw, received_at, actor, source_identity, external_ref, evidence_grade)
+
+    def _record_capture(self, stream_id: str, raw: bytes, received_at: float,
+                        actor: str, source_identity: str, external_ref: str | None,
+                        evidence_grade: str) -> TelemetryEnvelope:
         payload_hash, payload_ref = self.vault.put(raw, actor)
         envelopes = EnvelopeProjection(self.log)
         duplicate = envelopes.duplicate(stream_id, external_ref, payload_hash)
@@ -805,7 +812,7 @@ class ConfirmationGate:
     def confirm(self, proposal_id: str, *, actor: str,
                 reason: str = "confirmed after review",
                 precondition: Callable[[Proposal], None] | None = None) -> tuple[dict, ...]:
-        with self.log.exclusive():
+        with self.log.writing():
             self._rebuild()
             proposal, stream = self._proposal_and_stream(proposal_id)
             if stream.confirmation_policy != "review_each":
@@ -817,7 +824,7 @@ class ConfirmationGate:
     def confirm_batch(self, proposal_ids: Iterable[str], *, actor: str,
                       reason: str = "confirmed as review batch") -> tuple[dict, ...]:
         ids = tuple(proposal_ids)
-        with self.log.exclusive():
+        with self.log.writing():
             self._rebuild()
             items = [self._proposal_and_stream(proposal_id) for proposal_id in ids]
             if not items or any(stream.confirmation_policy != "review_batch" for _, stream in items):
@@ -829,7 +836,7 @@ class ConfirmationGate:
 
     def apply_confirmation_policy(self, proposal_id: str, *, actor: str) -> tuple[dict, ...]:
         """Apply only a stream's declared automatic policy through the gate."""
-        with self.log.exclusive():
+        with self.log.writing():
             self._rebuild()
             proposal, stream = self._proposal_and_stream(proposal_id)
             if stream.confirmation_policy != "auto_commit":
@@ -937,7 +944,7 @@ class ConfirmationGate:
 
     def reject(self, proposal_id: str, *, actor: str, reason: str,
                precondition: Callable[[Proposal], None] | None = None) -> dict:
-        with self.log.exclusive():
+        with self.log.writing():
             self._rebuild()
             proposal, _ = self._proposal_and_stream(proposal_id)
             if precondition is not None:

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "prefix_bytes": 221259,
+  "prefix_sha256": "104b009cadfc857775ed06fd2351f461e2653b201d22da826a170cd1bc678a10",
+  "boundary": 269,
+  "anchors": {
+    "1": {"id": "3ce70372-a18b-4203-964c-6bf161ec8757", "hash": "6173838d7c7f1ecc8d293db44b986569e046454bf474831cbb2a162515211d5e"},
+    "86": {"id": "b9941e32-a9b3-43c7-bbaf-0d42669c503c", "hash": "d4065a0ade5152dc4cf0ef8ccccc35932bbb0cc7ca3125642b2bc00f19bcca14"},
+    "90": {"id": "2560c7f7-d0d9-464b-9a91-d5c5a18b4824", "hash": "356031f911d95771093984bf69e8b495fedd428add1ecd9cbbb33cffdd208647"},
+    "91": {"id": "67c746a2-b52b-4729-9805-57e6c27086fc", "hash": "161cb5bfcea017d45e9d29dca92ed6968758c7feb368cd7ce5e7867fbb34c286"},
+    "269": {"id": "9cd5a120-f920-42c5-9604-9e04b5998b38", "hash": "41ac6377a7eb47fa79930403423873494ca3dda264afa92e6885d7b4dd60e924"}
+  },
+  "exceptions": [{"event": 91, "actual_parent": 86, "expected_parent": 90}],
+  "acceptance": {
+    "ruling": "INTEGRITY-001",
+    "baseline_fingerprint": "7fc31413f154c615c2a3b65d3e4513bacb404407feb6a32a4a6949549eb6ca85",
+    "historical_completeness": "unestablished"
+  }
+}

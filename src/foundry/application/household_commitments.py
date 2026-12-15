@@ -15,7 +15,7 @@ from typing import Any
 from foundry.core.entities import EntityProjection
 from foundry.core.principal_authority import PrincipalHouseholdAuthority
 from foundry.core.scope import Subject
-from foundry.eventlog import EventLog
+from foundry.eventlog import EventLog, governed_write
 from foundry.finance.entities import (
     FinanceEntityProjection, declare_recurring_series,
     validate_recurring_commitment,
@@ -112,6 +112,7 @@ class HouseholdCommitmentService:
         }, actor=f"mcp:{self.principal}")
         return {"proposal_id": proposal_id, "state": "proposed"}
 
+    @governed_write
     def execute(self, *, proposal_id: str, command_id: str, **values: Any) -> dict[str, Any]:
         if not isinstance(command_id, str) or not command_id.strip():
             raise HouseholdCommitmentDenied("command_id is required for idempotent execution")
@@ -162,6 +163,7 @@ class HouseholdCommitmentService:
         return {"proposal_id": proposal_id, "state": "proposed",
                 "source_evidence_id": request["source_evidence_id"]}
 
+    @governed_write
     def execute_mortgage_promotion(self, *, obligation_id: str, as_of: float,
                                    proposal_id: str, command_id: str) -> dict[str, Any]:
         if not isinstance(command_id, str) or not command_id.strip():
