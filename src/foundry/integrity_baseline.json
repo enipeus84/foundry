@@ -11,5 +11,9 @@
     "269": {"id": "9cd5a120-f920-42c5-9604-9e04b5998b38", "hash": "41ac6377a7eb47fa79930403423873494ca3dda264afa92e6885d7b4dd60e924"}
   },
   "exceptions": [{"event": 91, "actual_parent": 86, "expected_parent": 90}],
-  "acceptance": null
+  "acceptance": {
+    "ruling": "INTEGRITY-001",
+    "baseline_fingerprint": "7fc31413f154c615c2a3b65d3e4513bacb404407feb6a32a4a6949549eb6ca85",
+    "historical_completeness": "unestablished"
+  }
 }
