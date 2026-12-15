@@ -739,7 +739,7 @@ async def pension_projection_confirm(request: Request):
             raise PermissionError
         token_id, reviewed = _verified_projection_review(
             fields["review_token"], email, cfg)
-        with _console(request).log.exclusive():
+        with _console(request).log.writing():
             console = _console(request)
             household = _household(console)
             if household is None or not PrincipalHouseholdAuthority(console.log).permits_write(email, household):

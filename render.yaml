@@ -10,6 +10,8 @@ services:
     startCommand: uvicorn foundry.web:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
+      - key: FOUNDRY_REQUIRE_INTEGRITY_BASELINE
+        value: "true"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY

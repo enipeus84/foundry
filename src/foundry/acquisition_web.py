@@ -430,7 +430,7 @@ def _resolve(request: Request, proposal_id: str, fields: dict | None, *, confirm
     cfg = webauth.load_config()
     if fields is None or not webauth.verify_csrf(fields.get("csrf"), email, cfg, _PURPOSE):
         return HTMLResponse("Forbidden", status_code=403)
-    with _console(request).log.exclusive():
+    with _console(request).log.writing():
         console = _console(request)
         gate, error = _gate(console, proposal_id)
         if error is not None:

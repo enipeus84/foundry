@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from .eventlog import EventLog
+from .integrity import IntegrityError
 from .kernel import Kernel
 from .models import MockModelAlpha, MockModelBeta
 
@@ -24,7 +25,7 @@ from .models import MockModelAlpha, MockModelBeta
 # Default keeps state in the working directory — visible, greppable.
 import os
 DATA_DIR = Path(os.environ.get("FOUNDRY_DATA", "foundry_data"))
-STATE = DATA_DIR / "events.jsonl"
+STATE = Path(os.environ.get("FOUNDRY_DATA_PATH", str(DATA_DIR / "events.jsonl")))
 MODEL_FILE = DATA_DIR / "current_model"   # persisted model selection
 
 MODELS = {"alpha": MockModelAlpha, "beta": MockModelBeta}
@@ -42,6 +43,12 @@ def main(argv: list[str] | None = None) -> None:
         print(__doc__)
         return
     cmd, *args = argv
+    if cmd == "verify":
+        report = EventLog(STATE).integrity_status()
+        print(json.dumps(report.as_dict(), indent=2))
+        if not report.writes_permitted:
+            raise SystemExit(1)
+        return
     k = _kernel()
 
     if cmd == "ingest":
@@ -65,11 +72,13 @@ def main(argv: list[str] | None = None) -> None:
         MODEL_FILE.parent.mkdir(exist_ok=True)
         MODEL_FILE.write_text(args[0])
         print(f"model is now {args[0]} — state untouched")
-    elif cmd == "verify":
-        print("log integrity:", "OK" if k.log.verify() else "TAMPERED")
     else:
         print(__doc__)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except IntegrityError as exc:
+        print(json.dumps(exc.as_dict()), file=sys.stderr)
+        raise SystemExit(1) from None

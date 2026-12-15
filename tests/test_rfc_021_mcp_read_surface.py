@@ -48,6 +48,23 @@ def environment(monkeypatch, tmp_path):
     return tmp_path
 
 
+def test_mcp_integrity_status_and_structured_refusal(environment, monkeypatch):
+    log, household, _, _ = _world(environment)
+    server = mcp_server.create_mcp_server(
+        FinancialResourceQuery(log, household.id),
+        mcp_server.McpPrincipal(ALLOWED, household.id, "test", "test"))
+    before = log.path.read_bytes()
+    monkeypatch.setenv("FOUNDRY_REQUIRE_INTEGRITY_BASELINE", "true")
+    refusal = asyncio.run(server.call_tool("create_financial_resource", {
+        "resource_type": "isa", "currency": "GBP", "owner": "Member"}))
+    assert refusal.isError
+    assert refusal.structuredContent["code"] == "integrity_write_refused"
+    assert refusal.structuredContent["status"] == "FAILED"
+    status = asyncio.run(server.call_tool("get_integrity_status", {}))
+    assert json.loads(status[0].text) == log.integrity_status().as_dict()
+    assert log.path.read_bytes() == before
+
+
 def _world(path):
     log = EventLog(path / "events.jsonl")
     household = declare_party(log, "household")
@@ -118,7 +135,7 @@ def test_mcp_client_connects_and_cannot_cross_household(environment):
                 await session.initialize()
                 tools = await session.list_tools()
                 assert {tool.name for tool in tools.tools} == {
-                    "list_financial_resources", "get_financial_resource",
+                    "get_integrity_status", "list_financial_resources", "get_financial_resource",
                     "get_financial_resource_valuation",
                     "explain_capture_availability", "record_account_balance",
                     "propose_financial_observation", "get_observation_proposals",

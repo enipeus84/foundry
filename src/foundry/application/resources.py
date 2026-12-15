@@ -15,7 +15,7 @@ from foundry.core.capture_targets import CaptureTargetRegistry
 from foundry.core import grammar
 from foundry.core.entities import EntityProjection
 from foundry.core.principal_authority import PrincipalHouseholdAuthority
-from foundry.eventlog import EventLog
+from foundry.eventlog import EventLog, governed_write
 from foundry.finance.capture_targets import FinanceCaptureTargetResolver, finance_asset_registry
 from foundry.finance import entities as finance_entities
 from foundry.finance import vocab as finance_vocab
@@ -139,6 +139,7 @@ class FinancialResourceCommandService:
             return self.get_financial_resource(household_id, payload["resource_id"])
         return None
 
+    @governed_write
     def create_financial_resource(self, *, household_id: str, resource_type: str,
                                   currency: str, name: str | None = None,
                                   provider: str | None = None, owner: str | None = None,
@@ -271,6 +272,7 @@ class FinancialResourceCommandService:
             "state_digest": _resource_update_state_digest(resource),
         }
 
+    @governed_write
     def update_financial_resource(self, *, household_id: str, resource_id: str,
                                   name: str | None = None,
                                   liquidity_classification: str | None = None,
@@ -307,6 +309,7 @@ class FinancialResourceCommandService:
         }, actor=actor)
         return self.get_financial_resource(household_id, resource_id)
 
+    @governed_write
     def declare_pension_projection_authority(self, *, household_id: str, resource_id: str,
                                              projection_authority: str, reason: str, actor: str,
                                              provider_name: str | None = None,
@@ -354,6 +357,7 @@ class FinancialResourceCommandService:
             }, actor=actor)
         return self.get_financial_resource(household_id, resource_id)
 
+    @governed_write
     def close_financial_resource(self, *, household_id: str, resource_id: str,
                                  reason: str, actor: str, principal: str | None = None,
                                  command_id: str | None = None, client: str | None = None,

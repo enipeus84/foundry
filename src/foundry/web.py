@@ -73,6 +73,7 @@ from foundry.demo_data import ensure_demo_data
 from foundry.eventlog import EventLog
 from foundry.finance.entities import FinanceEntityProjection
 from foundry.finance.runtime_bootstrap import bootstrap_finance_capture_targets
+from foundry.integrity import IntegrityError, baseline_required
 from foundry.finance.metrics import FinanceMetricProvider
 from foundry.finance.mission_assessment import FinancialIndependenceAssessor
 from foundry.finance.mission_targets import FinanceTargetMetricResolver
@@ -96,7 +97,7 @@ from foundry.finance.resilience_evidence import (
 from foundry.finance.resilience_metrics import (
     FinanceResilienceMetricProvider,
 )
-from foundry.mission_control import Console, router as mission_control_router
+from foundry.mission_control import Console, router as mission_control_router, session_email
 from foundry.mission_targets_web import router as mission_targets_router
 from foundry.mission_assumptions_web import router as mission_assumptions_router
 from foundry.mcp_remote import (
@@ -115,6 +116,20 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Foundry", version=__version__, docs_url=None, redoc_url=None, lifespan=_lifespan)
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_refusal(request: Request, exc: IntegrityError):
+    return JSONResponse(exc.as_dict(), status_code=503)
+
+
+@app.get("/integrity")
+def integrity_status(request: Request):
+    if session_email(request) is None:
+        return RedirectResponse("/login", status_code=303)
+    log = EventLog(os.environ.get("FOUNDRY_DATA_PATH", DEFAULT_DATA_PATH))
+    return JSONResponse(log.integrity_status().as_dict())
+
 app.add_middleware(McpCanonicalPath)
 app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
 app.mount("/mcp", remote_mcp_app, name="mcp")
@@ -228,6 +243,9 @@ def _maybe_seed_demo_data() -> None:
     # logging, give the demo-data logger one stderr handler of its
     # own. Never touches global logging config, and defers to any real
     # configuration the deployment already made.
+    if baseline_required():
+        logger.error("demo seeding refused because this deployment requires an integrity baseline")
+        return
     demo_logger = logging.getLogger("foundry.demo_data")
     if not logging.getLogger().handlers and not demo_logger.handlers:
         handler = logging.StreamHandler()
@@ -253,6 +271,12 @@ def _bootstrap_capture_targets() -> None:
     app.state.capture_target_bootstrap_result = None
     try:
         log = EventLog(os.environ.get("FOUNDRY_DATA_PATH", DEFAULT_DATA_PATH))
+        report = log.integrity_status()
+        app.state.integrity_status = report.as_dict()
+        if not report.writes_permitted:
+            raise IntegrityError(report)
+        if report.status == "BASELINED":
+            logger.warning("startup integrity: %s", report.message)
         households = [party for party in EntityProjection(log).parties.values()
                       if party.party_type == "household" and party.status == "active"]
         if len(households) != 1:
@@ -262,6 +286,10 @@ def _bootstrap_capture_targets() -> None:
         if result.diagnostics:
             app.state.capture_target_bootstrap_diagnostic = result.diagnostics[0]
             logger.warning("capture target bootstrap diagnostics: count=%s", len(result.diagnostics))
+    except IntegrityError as exc:
+        app.state.integrity_status = exc.report.as_dict()
+        app.state.capture_target_bootstrap_diagnostic = exc.as_dict()
+        logger.error("capture target bootstrap refused: %s", exc)
     except Exception as exc:  # Canonical state must never be an availability dependency.
         diagnostic = {"household_id": "", "entity": "startup", "validation": "discovery",
                       "reason": exc.__class__.__name__}
@@ -270,6 +298,10 @@ def _bootstrap_capture_targets() -> None:
                        and event["payload"] == diagnostic for event in log.events()):
                 log.append("core.capture_target_bootstrap.diagnostic", diagnostic,
                            actor="runtime_bootstrap")
+        except IntegrityError as refusal:
+            app.state.integrity_status = refusal.report.as_dict()
+            app.state.capture_target_bootstrap_diagnostic = refusal.as_dict()
+            logger.error("capture target bootstrap diagnostic write refused: %s", refusal)
         except Exception:
             pass  # Logging the failure remains best-effort; availability wins.
         logger.warning("capture target bootstrap discovery failed: %s", exc.__class__.__name__)

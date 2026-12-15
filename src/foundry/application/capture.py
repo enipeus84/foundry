@@ -142,6 +142,13 @@ class CaptureService:
                      channel: str, external_ref: str | None = None,
                      payload: dict[str, Any] | None = None) -> ProposalReceipt:
         """Compatibility entry for pre-contract Operations forms, still proposal-only."""
+        with self.log.writing():
+            return self._propose_fact(household_id, target_id, fact, actor, channel,
+                                      external_ref, payload)
+
+    def _propose_fact(self, household_id: str, target_id: str, fact: dict[str, Any],
+                      actor: str, channel: str, external_ref: str | None,
+                      payload: dict[str, Any] | None) -> ProposalReceipt:
         streams = TelemetryStreamRegistry(self.log)
         stream = {item.id: item for item in streams.active_manual_streams(household_id)}.get(target_id)
         if stream is None:

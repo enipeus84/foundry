@@ -47,6 +47,7 @@ from foundry.core.entities import (
 from foundry.core.identity import declare_person_date_of_birth
 from foundry.core.evidence import concern, derive_claim_directly, tag_claim
 from foundry.eventlog import EventLog
+from foundry.integrity import baseline_required
 from foundry.finance import entities as fin
 from foundry.finance.mission_assessment import POLICY_ID
 from foundry.finance.mortgage_assessment import (
@@ -948,6 +949,9 @@ def ensure_demo_data(path: str) -> bool:
 
     Returns `True` if this call seeded the log, `False` if it skipped
     (existing content, or another process holds the seeding lock)."""
+    if baseline_required():
+        EventLog(path).require_writable()
+        raise RuntimeError("demo data is unavailable where an integrity baseline is required")
     target = Path(path)
     if target.is_dir():
         raise IsADirectoryError(
